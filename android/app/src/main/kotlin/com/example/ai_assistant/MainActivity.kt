@@ -1,0 +1,146 @@
+package com.example.ai_assistant
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterFragmentActivity() {
+    private var visible = false
+    private var permissionResult: MethodChannel.Result? = null
+    override fun onResume() { super.onResume(); visible = true }
+    override fun onPause() { visible = false; super.onPause() }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kiki/assistant")
+        AiBridge.channel = channel
+        channel
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "guideSeen" -> result.success(getSharedPreferences("assistant_guide_v1", MODE_PRIVATE).getBoolean("seen", false))
+                        "completeGuide" -> {
+                            check(getSharedPreferences("assistant_guide_v1", MODE_PRIVATE).edit().putBoolean("seen", true).commit())
+                            result.success(null)
+                        }
+                        "sendText" -> {
+                            val text = call.argument<String>("text")?.trim().orEmpty()
+                            require(text.isNotEmpty() && text.length <= 4000) { "Message must contain 1–4000 characters" }
+                            check(visible) { "Open the app to send a message" }
+                            if (AssistantState.running) {
+                                check(!AssistantState.listening && !AssistantState.speaking && AssistantState.message != "processing" && AssistantState.message != "thinking") { "Stop listening or speaking first" }
+                                startService(Intent(this, AssistantService::class.java).setAction(AssistantService.SUBMIT_TEXT).putExtra("text", text))
+                            } else {
+                                // Chưa bật phiên: chỉ trả lời bằng chữ, không đọc thành tiếng.
+                                check(AssistantState.message != "thinking") { "Wait for the current answer" }
+                                AssistantState.addMessage("user", text)
+                                AssistantState.transcript = text
+                                AssistantState.reply = ""
+                                AssistantState.message = "thinking"
+                                val english = call.argument<Boolean>("english") == true
+                                val ticket = AiBridge.cancel()
+                                AiBridge.ask(text, english, AssistantConfig.load(this).name) { reply, error ->
+                                    if (ticket != AiBridge.ticket || AssistantState.running) return@ask
+                                    val answer = reply ?: AiBridge.errorText(error, !english)
+                                    AssistantState.addMessage("assistant", answer)
+                                    AssistantState.reply = answer
+                                    AssistantState.message = if (reply != null) "result" else "aiError"
+                                }
+                            }
+                            result.success(null)
+                        }
+                        "clearChat" -> {
+                            if (AssistantState.running) startService(Intent(this, AssistantService::class.java).setAction(AssistantService.CLEAR))
+                            else {
+                                AiBridge.reset()
+                                AssistantState.clearMessages(); AssistantState.transcript = ""; AssistantState.reply = ""
+                                if (AssistantState.message == "thinking") AssistantState.message = "off"
+                            }
+                            result.success(null)
+                        }
+                        "state" -> result.success(AssistantState.snapshot() + permissionState())
+                        "config" -> result.success(AssistantConfig.load(this).map())
+                        "saveConfig" -> {
+                            check(!AssistantState.running) { "Stop the session before editing settings" }
+                            val config = AssistantConfig.fromMap(call.arguments as Map<*, *>)
+                            val error = config.validate()
+                            if (error != null) result.error("CONFIG", error, null)
+                            else if (!AssistantConfig.save(this, config)) result.error("SAVE", "Could not save", null)
+                            else result.success(config.map())
+                        }
+                        "overlaySettings" -> {
+                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                            result.success(null)
+                        }
+                        "appSettings" -> {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                            result.success(null)
+                        }
+                        "permissions" -> requestNeededPermissions(result)
+                        "start" -> {
+                            check(visible) { "Open the app to enable a session" }
+                            check(Settings.canDrawOverlays(this)) { "Overlay permission required" }
+                            check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { "Microphone permission required" }
+                            if (Build.VERSION.SDK_INT >= 33) check(checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) { "Notification permission required" }
+                            val intent = Intent(this, AssistantService::class.java).setAction(AssistantService.ENABLE)
+                            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+                            result.success(null)
+                        }
+                        "listen", "stopListening", "stopSpeaking", "testVoice", "standby", "clear" -> {
+                            check(AssistantState.running) { "Enable a session first" }
+                            val action = when (call.method) {
+                                "stopSpeaking" -> AssistantService.STOP_SPEAKING
+                                "testVoice" -> AssistantService.TEST_VOICE
+                                "listen" -> AssistantService.LISTEN
+                                "stopListening" -> AssistantService.STOP_LISTENING
+                                "standby" -> AssistantService.STANDBY
+                                else -> AssistantService.CLEAR
+                            }
+                            startService(Intent(this, AssistantService::class.java).setAction(action))
+                            result.success(null)
+                        }
+                        "shutdown" -> {
+                            stopService(Intent(this, AssistantService::class.java))
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    result.error("ASSISTANT", error.message ?: "Operation failed", null)
+                }
+            }
+    }
+    private fun permissionState(): Map<String, Boolean> = mapOf(
+        "overlay" to Settings.canDrawOverlays(this),
+        "microphone" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
+        "notifications" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+    )
+    private fun requestNeededPermissions(result: MethodChannel.Result) {
+        if (permissionResult != null) { result.error("BUSY", "Permission dialog open", null); return }
+        val needed = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) needed += Manifest.permission.RECORD_AUDIO
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) needed += Manifest.permission.POST_NOTIFICATIONS
+        if (needed.isEmpty()) { result.success(permissionState()); return }
+        permissionResult = result
+        requestPermissions(needed.toTypedArray(), 804)
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 804) {
+            permissionResult?.success(permissionState())
+            permissionResult = null
+        }
+    }
+    override fun onDestroy() {
+        AiBridge.channel = null
+        permissionResult?.error("CLOSED", "Activity closed", null)
+        permissionResult = null
+        super.onDestroy()
+    }
+}
