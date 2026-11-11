@@ -86,14 +86,15 @@ class AiService {
   }) async {
     final key = '$english|$name';
     if (_chat == null || _chatKey != key) {
-      final previous = _chat?.history.toList() ?? const <Content>[];
+      // Danh sách phải sửa được: ChatSession tự thêm tin nhắn vào history.
+      final previous = <Content>[...?_chat?.history];
       _chat = _model(english: english, name: name).startChat(history: previous);
       _chatKey = key;
     }
     final history = _chat!.history.toList();
     if (history.length > _maxHistory) {
       _chat = _model(english: english, name: name)
-          .startChat(history: history.sublist(history.length - _maxHistory ~/ 2));
+          .startChat(history: <Content>[...history.sublist(history.length - _maxHistory ~/ 2)]);
     }
     try {
       final response =
