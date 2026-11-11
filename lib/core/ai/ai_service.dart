@@ -23,6 +23,10 @@ class AiService {
   ChatSession? _chat;
   String _chatKey = '';
 
+  /// Google Search chỉ có ở gói trả phí (Blaze). Nếu bị từ chối (hết quota /
+  /// không có quyền), tắt tìm kiếm cho phiên chạy này và hỏi lại không tìm kiếm.
+  bool _searchEnabled = true;
+
   /// Gắn bộ xử lý cuộc gọi từ Android. Gọi một lần trong main().
   void attach() {
     AssistantChannel.instance.setMethodCallHandler(_handle);
@@ -55,7 +59,8 @@ class AiService {
     _chatKey = '';
   }
 
-  GenerativeModel _model({required bool english, required String name}) {
+  GenerativeModel _model({required bool english, required String name, bool? search}) {
+    final useSearch = search ?? _searchEnabled;
     final assistant = name.isEmpty ? 'KiKi' : name;
     final instruction = english
         ? 'You are $assistant, a helpful bilingual (English/Vietnamese) personal '
@@ -74,28 +79,35 @@ class AiService {
             'tính năng này chưa kết nối và gợi ý việc bạn có thể làm.';
     return FirebaseAI.googleAI().generativeModel(
       model: modelName,
-      systemInstruction: Content.system(instruction + _knowledge(english)),
+      systemInstruction: Content.system(instruction + _knowledge(english, useSearch)),
       // Cho phép Gemini tự tìm trên Google khi cần thông tin mới / cụ thể.
-      tools: [Tool.googleSearch()],
+      tools: useSearch ? [Tool.googleSearch()] : null,
     );
   }
 
   /// Thông tin nền về các dự án của chủ app, để trả lời người ngoài hỏi.
-  static String _knowledge(bool english) => english
+  static String _knowledge(bool english, bool search) => (search
+          ? ''
+          : (english
+              ? ' You cannot search the web right now; for current or specific facts '
+                  '(news, prices, release counts), say you cannot look them up yet. '
+              : ' Hiện bạn không tìm được trên web; với thông tin mới hoặc cụ thể (tin '
+                  'tức, giá cả, số bài phát hành), hãy nói là chưa tra cứu được. ')) +
+      (english
       ? ' When a question needs current or specific facts (news, prices, people, '
-          'artists, songs, releases), use Google Search and answer only from what '
+          'artists, songs, releases), use Google Search if available and answer only from what '
           'you find; if nothing reliable is found, say so. Background: Elysia Vale '
           'is a virtual deep house artist project; YouTube @elysiadeep, Facebook '
           'facebook.com/elysiadeep, Instagram @elysiadeepmusic. For questions about '
           'Elysia Vale (songs, number of releases, where to listen), search these '
           'sources and suggest following the channels.'
       : ' Khi câu hỏi cần thông tin mới hoặc cụ thể (tin tức, giá cả, người, nghệ sĩ, '
-          'bài hát, số bài phát hành), hãy dùng Google Search và chỉ trả lời theo kết '
+          'bài hát, số bài phát hành), hãy dùng Google Search nếu có và chỉ trả lời theo kết '
           'quả tìm được; nếu không tìm thấy thông tin đáng tin, hãy nói rõ. Thông tin '
           'nền: Elysia Vale là dự án nghệ sĩ deep house ảo; YouTube @elysiadeep, '
           'Facebook facebook.com/elysiadeep, Instagram @elysiadeepmusic. Khi được hỏi '
           'về Elysia Vale (bài hát, số bài phát hành, nghe ở đâu), hãy tìm trên các '
-          'nguồn này và gợi ý theo dõi kênh.';
+          'nguồn này và gợi ý theo dõi kênh.');
 
   /// Gửi một tin nhắn và nhận câu trả lời (giữ ngữ cảnh nhiều lượt).
   Future<Map<String, Object?>> reply(
@@ -116,8 +128,23 @@ class AiService {
           .startChat(history: <Content>[...history.sublist(history.length - _maxHistory ~/ 2)]);
     }
     try {
-      final response =
-          await _chat!.sendMessage(Content.text(text)).timeout(_timeout);
+      GenerateContentResponse response;
+      try {
+        response = await _chat!.sendMessage(Content.text(text)).timeout(_timeout);
+      } catch (e) {
+        final lower = e.toString().toLowerCase();
+        final searchRefused = _searchEnabled &&
+            (e is QuotaExceeded || lower.contains('quota') || lower.contains('search') ||
+                lower.contains('billing') || lower.contains('permission'));
+        if (!searchRefused) rethrow;
+        // Gói miễn phí không có Google Search: hỏi lại không kèm tìm kiếm.
+        _searchEnabled = false;
+        final kept = <Content>[..._chat!.history];
+        // Bỏ tin nhắn người dùng vừa thêm (nếu SDK đã thêm) để không bị lặp.
+        if (kept.isNotEmpty && kept.last.role == 'user') kept.removeLast();
+        _chat = _model(english: english, name: name).startChat(history: kept);
+        response = await _chat!.sendMessage(Content.text(text)).timeout(_timeout);
+      }
       final out = _clean(response.text ?? '');
       if (out.isEmpty) {
         throw PlatformException(code: 'empty', message: 'Empty AI response');
