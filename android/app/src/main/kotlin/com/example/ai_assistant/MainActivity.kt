@@ -20,6 +20,7 @@ class MainActivity : FlutterFragmentActivity() {
         super.configureFlutterEngine(flutterEngine)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kiki/assistant")
         AiBridge.channel = channel
+        AiBridge.debug = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         channel
             .setMethodCallHandler { call, result ->
                 try {

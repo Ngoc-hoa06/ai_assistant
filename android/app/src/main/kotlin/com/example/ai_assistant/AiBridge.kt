@@ -11,6 +11,9 @@ import io.flutter.plugin.common.MethodChannel
  */
 object AiBridge {
     var channel: MethodChannel? = null
+    /** Bản debug: hiện chi tiết lỗi AI để dễ sửa. MainActivity đặt giá trị. */
+    var debug = false
+    private var lastError = ""
     /** Tăng mỗi khi hủy để bỏ qua câu trả lời đến muộn. */
     var ticket = 0L
         private set
@@ -36,6 +39,7 @@ object AiBridge {
                     }
                     override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
                         android.util.Log.w("KiKiAI", "AI error $errorCode: $errorMessage")
+                        lastError = "$errorCode: ${errorMessage.orEmpty()}".take(300)
                         onReply(null, errorCode)
                     }
                     override fun notImplemented() { onReply(null, "unavailable") }
@@ -44,7 +48,12 @@ object AiBridge {
         }
     }
 
-    fun errorText(code: String?, vietnamese: Boolean): String = when (code) {
+    fun errorText(code: String?, vietnamese: Boolean): String {
+        val base = baseErrorText(code, vietnamese)
+        return if (debug && lastError.isNotBlank()) "$base\n[debug] $lastError" else base
+    }
+
+    private fun baseErrorText(code: String?, vietnamese: Boolean): String = when (code) {
         "unavailable" -> if (vietnamese) "AI chưa sẵn sàng. Hãy mở ứng dụng rồi thử lại." else "AI is not ready. Open the app and try again."
         "appcheck" -> if (vietnamese) "Firebase đang chặn yêu cầu AI (App Check). Cần đăng ký mã debug hoặc tạm tắt chặn App Check trong Firebase." else "Firebase blocked the AI request (App Check). Register a debug token or relax App Check enforcement."
         "quota" -> if (vietnamese) "Đã hết lượt dùng AI miễn phí tạm thời. Hãy thử lại sau." else "The free AI quota is used up for now. Please try again later."
