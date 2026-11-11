@@ -376,7 +376,8 @@ class AssistantService : Service() {
                             AiBridge.ask(words, !vietnamese, config.name) { reply, error ->
                                 if (destroyed || !AssistantState.running || ticket != AiBridge.ticket) return@ask
                                 AssistantState.message = "result"
-                                say(reply ?: AiBridge.errorText(error, vietnamese))
+                                if (reply != null) say(reply.text, extra = reply.extra)
+                                else say(AiBridge.errorText(error, vietnamese))
                             }
                             return
                         }
@@ -384,7 +385,7 @@ class AssistantService : Service() {
         render()
     }
 
-    private fun say(text: String, endConversation: Boolean = false) {
+    private fun say(text: String, endConversation: Boolean = false, extra: Map<String, Any> = emptyMap()) {
         if (destroyed || !AssistantState.running) return
         stopSpeaking()
         cancelRecognition()
@@ -392,7 +393,7 @@ class AssistantService : Service() {
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         standbyAfterSpeech = endConversation
         AssistantState.reply = text
-        AssistantState.addMessage("assistant", text)
+        AssistantState.addMessage("assistant", text, extra)
         panel?.visibility = View.VISIBLE
         clampOverlay()
         speechOutput?.speak(text, config.language) {

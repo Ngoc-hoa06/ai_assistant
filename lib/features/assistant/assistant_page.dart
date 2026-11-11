@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/platform/assistant_channel.dart';
 import '../privacy/data_choices_page.dart';
+import 'grounding_view.dart';
 
 class AssistantPage extends StatefulWidget {
   const AssistantPage({super.key});
@@ -314,6 +315,13 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(user ? tr('Bạn', 'You') : (_name.text.isEmpty ? 'KiKi' : _name.text), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                 const SizedBox(height: 6), SelectableText(item['text'] as String? ?? ''),
+                if (!user && ((item['sources'] as List?)?.isNotEmpty == true || (item['searchHtml'] as String?)?.isNotEmpty == true))
+                  GroundingView(
+                    key: ValueKey('grounding-${item['id']}'),
+                    sources: (item['sources'] as List? ?? const []).whereType<Map>().toList(),
+                    searchHtml: item['searchHtml'] as String? ?? '',
+                    english: _english,
+                  ),
               ]),
             ));
           })),

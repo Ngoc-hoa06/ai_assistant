@@ -11,9 +11,9 @@ object AssistantState {
     var transcript = ""
     private val messages = mutableListOf<Map<String, Any>>()
     private var sequence = 0L
-    fun addMessage(role: String, text: String) {
+    fun addMessage(role: String, text: String, extra: Map<String, Any> = emptyMap()) {
         if (text.isBlank()) return
-        messages.add(mapOf("id" to ++sequence, "role" to role, "text" to text.take(4000)))
+        messages.add(extra + mapOf("id" to ++sequence, "role" to role, "text" to text.take(4000)))
         while (messages.size > 100) messages.removeAt(0)
     }
     fun clearMessages() { messages.clear() }

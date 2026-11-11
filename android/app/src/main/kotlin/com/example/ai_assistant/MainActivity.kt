@@ -48,8 +48,8 @@ class MainActivity : FlutterFragmentActivity() {
                                 val ticket = AiBridge.cancel()
                                 AiBridge.ask(text, english, AssistantConfig.load(this).name) { reply, error ->
                                     if (ticket != AiBridge.ticket || AssistantState.running) return@ask
-                                    val answer = reply ?: AiBridge.errorText(error, !english)
-                                    AssistantState.addMessage("assistant", answer)
+                                    val answer = reply?.text ?: AiBridge.errorText(error, !english)
+                                    AssistantState.addMessage("assistant", answer, reply?.extra ?: emptyMap())
                                     AssistantState.reply = answer
                                     AssistantState.message = if (reply != null) "result" else "aiError"
                                 }

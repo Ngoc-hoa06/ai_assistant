@@ -26,16 +26,31 @@ object AiBridge {
         main.post { try { channel?.invokeMethod("aiReset", null) } catch (_: Exception) { } }
     }
 
-    /** onReply(reply, errorCode): đúng một trong hai khác null. */
-    fun ask(text: String, english: Boolean, name: String, onReply: (String?, String?) -> Unit) {
+    /** Câu trả lời AI: chữ để đọc + nguồn/gợi ý Google Search để hiển thị. */
+    data class Answer(val text: String, val extra: Map<String, Any>)
+
+    /** onReply(answer, errorCode): đúng một trong hai khác null. */
+    fun ask(text: String, english: Boolean, name: String, onReply: (Answer?, String?) -> Unit) {
         main.post {
             val target = channel
             if (target == null) { onReply(null, "unavailable"); return@post }
             try {
                 target.invokeMethod("aiRequest", mapOf("text" to text, "english" to english, "name" to name), object : MethodChannel.Result {
                     override fun success(result: Any?) {
-                        val reply = (result as? String)?.trim().orEmpty()
-                        if (reply.isEmpty()) onReply(null, "empty") else onReply(reply.take(4000), null)
+                        val map = result as? Map<*, *>
+                        val reply = ((map?.get("text") ?: result) as? String)?.trim().orEmpty()
+                        if (reply.isEmpty()) { onReply(null, "empty"); return }
+                        val extra = mutableMapOf<String, Any>()
+                        (map?.get("sources") as? List<*>)?.let { list ->
+                            val sources = list.mapNotNull { item ->
+                                val m = item as? Map<*, *> ?: return@mapNotNull null
+                                val uri = m["uri"] as? String ?: return@mapNotNull null
+                                mapOf("title" to ((m["title"] as? String) ?: uri), "uri" to uri)
+                            }
+                            if (sources.isNotEmpty()) extra["sources"] = sources
+                        }
+                        (map?.get("searchHtml") as? String)?.takeIf { it.isNotBlank() }?.let { extra["searchHtml"] = it }
+                        onReply(Answer(reply.take(4000), extra), null)
                     }
                     override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
                         android.util.Log.w("KiKiAI", "AI error $errorCode: $errorMessage")

@@ -74,12 +74,31 @@ class AiService {
             'tính năng này chưa kết nối và gợi ý việc bạn có thể làm.';
     return FirebaseAI.googleAI().generativeModel(
       model: modelName,
-      systemInstruction: Content.system(instruction),
+      systemInstruction: Content.system(instruction + _knowledge(english)),
+      // Cho phép Gemini tự tìm trên Google khi cần thông tin mới / cụ thể.
+      tools: [Tool.googleSearch()],
     );
   }
 
+  /// Thông tin nền về các dự án của chủ app, để trả lời người ngoài hỏi.
+  static String _knowledge(bool english) => english
+      ? ' When a question needs current or specific facts (news, prices, people, '
+          'artists, songs, releases), use Google Search and answer only from what '
+          'you find; if nothing reliable is found, say so. Background: Elysia Vale '
+          'is a virtual deep house artist project; YouTube @elysiadeep, Facebook '
+          'facebook.com/elysiadeep, Instagram @elysiadeepmusic. For questions about '
+          'Elysia Vale (songs, number of releases, where to listen), search these '
+          'sources and suggest following the channels.'
+      : ' Khi câu hỏi cần thông tin mới hoặc cụ thể (tin tức, giá cả, người, nghệ sĩ, '
+          'bài hát, số bài phát hành), hãy dùng Google Search và chỉ trả lời theo kết '
+          'quả tìm được; nếu không tìm thấy thông tin đáng tin, hãy nói rõ. Thông tin '
+          'nền: Elysia Vale là dự án nghệ sĩ deep house ảo; YouTube @elysiadeep, '
+          'Facebook facebook.com/elysiadeep, Instagram @elysiadeepmusic. Khi được hỏi '
+          'về Elysia Vale (bài hát, số bài phát hành, nghe ở đâu), hãy tìm trên các '
+          'nguồn này và gợi ý theo dõi kênh.';
+
   /// Gửi một tin nhắn và nhận câu trả lời (giữ ngữ cảnh nhiều lượt).
-  Future<String> reply(
+  Future<Map<String, Object?>> reply(
     String text, {
     required bool english,
     String name = 'KiKi',
@@ -103,7 +122,23 @@ class AiService {
       if (out.isEmpty) {
         throw PlatformException(code: 'empty', message: 'Empty AI response');
       }
-      return out.length > 4000 ? out.substring(0, 4000) : out;
+      // Nguồn + gợi ý Google Search (bắt buộc hiển thị khi có).
+      final grounding = response.candidates.isEmpty
+          ? null
+          : response.candidates.first.groundingMetadata;
+      final sources = <Map<String, String>>[];
+      for (final chunk in grounding?.groundingChunks ?? const []) {
+        final uri = chunk.web?.uri;
+        if (uri == null || uri.isEmpty) continue;
+        if (sources.any((s) => s['uri'] == uri)) continue;
+        sources.add({'title': chunk.web?.title ?? uri, 'uri': uri});
+        if (sources.length >= 5) break;
+      }
+      return {
+        'text': out.length > 4000 ? out.substring(0, 4000) : out,
+        'sources': sources,
+        'searchHtml': grounding?.searchEntryPoint?.renderedContent ?? '',
+      };
     } on PlatformException {
       rethrow;
     } on TimeoutException {
