@@ -71,7 +71,7 @@ object AiBridge {
     private fun baseErrorText(code: String?, vietnamese: Boolean): String = when (code) {
         "unavailable" -> if (vietnamese) "AI chưa sẵn sàng. Hãy mở ứng dụng rồi thử lại." else "AI is not ready. Open the app and try again."
         "appcheck" -> if (vietnamese) "Firebase đang chặn yêu cầu AI (App Check). Cần đăng ký mã debug hoặc tạm tắt chặn App Check trong Firebase." else "Firebase blocked the AI request (App Check). Register a debug token or relax App Check enforcement."
-        "quota" -> if (vietnamese) "Đã hết lượt dùng AI miễn phí tạm thời. Hãy thử lại sau." else "The free AI quota is used up for now. Please try again later."
+        "quota" -> if (vietnamese) "Đã hết lượt AI miễn phí tạm thời, hãy thử lại sau. Các lệnh đơn giản như báo thức, hẹn giờ, ghi chú, mở ứng dụng, xem giờ vẫn dùng được." else "The free AI quota is used up for now; try again later. Simple commands (alarms, timers, notes, opening apps, time) still work."
         "network" -> if (vietnamese) "Không kết nối được AI. Kiểm tra mạng rồi thử lại." else "Could not reach the AI. Check your connection and retry."
         "timeout" -> if (vietnamese) "AI phản hồi quá lâu nên mình đã dừng. Bạn hỏi lại giúp mình nhé." else "The AI took too long, so I stopped. Please ask again."
         "model" -> if (vietnamese) "Không tìm thấy model AI. Cần đổi tên model trong ai_service.dart." else "AI model not found. Update the model name in ai_service.dart."

@@ -43,8 +43,17 @@ class MainActivity : FlutterFragmentActivity() {
                                 AssistantState.addMessage("user", text)
                                 AssistantState.transcript = text
                                 AssistantState.reply = ""
-                                AssistantState.message = "thinking"
                                 val english = call.argument<Boolean>("english") == true
+                                // Lệnh đơn giản: làm ngay trên máy, không cần AI.
+                                val local = try { LocalCommands.handle(applicationContext, text, !english) } catch (_: Exception) { null }
+                                if (local != null) {
+                                    AssistantState.addMessage("assistant", local)
+                                    AssistantState.reply = local
+                                    AssistantState.message = "result"
+                                    result.success(null)
+                                    return@setMethodCallHandler
+                                }
+                                AssistantState.message = "thinking"
                                 val ticket = AiBridge.cancel()
                                 AiBridge.ask(text, english, AssistantConfig.load(this).name) { reply, error ->
                                     if (ticket != AiBridge.ticket || AssistantState.running) return@ask

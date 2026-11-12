@@ -478,6 +478,9 @@ class AssistantService : Service() {
                         "wake" -> { AssistantState.message = "wake"; say(v("Dạ, mình nghe đây.", "Yes, I'm listening."), afterSpeech = { listen() }) }
                         "clarify" -> { AssistantState.message = "clarify"; say(v("Bạn muốn dừng tác vụ nào?", "Which task would you like to stop?")) }
                         else -> {
+                            // Lệnh đơn giản: làm ngay trên máy, không cần AI.
+                            val local = try { LocalCommands.handle(this, rest.ifBlank { words }, config.language.startsWith("vi")) } catch (_: Exception) { null }
+                            if (local != null) { AssistantState.message = "result"; say(local); return }
                             // Gửi câu hỏi cho Gemini (qua Dart). Câu trả lời được đọc khi về tới.
                             AssistantState.message = "thinking"
                             render()

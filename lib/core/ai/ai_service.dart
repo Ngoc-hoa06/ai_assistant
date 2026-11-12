@@ -18,7 +18,7 @@ class AiService {
   static final AiService instance = AiService._();
 
   /// Đổi model tại đây nếu cần (xem Firebase console > AI Logic).
-  static const String modelName = 'gemini-3.6-flash';
+  static const String modelName = 'gemini-3.5-flash-lite'; // Lite: nhanh, tốn ít hạn mức hơn
   static const Duration _timeout = Duration(seconds: 45);
   static const int _maxHistory = 40;
 
