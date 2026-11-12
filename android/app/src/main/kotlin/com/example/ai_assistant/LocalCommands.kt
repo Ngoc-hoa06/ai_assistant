@@ -52,6 +52,8 @@ object LocalCommands {
         val m = Regex("(?<![\\d/])$N\\s*(?:gio|h|:|o'?clock)\\s*(ruoi|kem\\s*$N|$N)?\\s*(?:phut)?\\s*(sang|trua|chieu|toi|dem|am|pm)?(?![\\d/])").find(p)
             ?: Regex("(?<![\\d/])$N\\s*(am|pm)").find(p)?.let { mm ->
                 return fix(num(mm.groupValues[1]) ?: return null, 0, mm.groupValues[2])
+            } ?: Regex("(?<![\\d/])$N\\s+ruoi(?:\\s*(sang|trua|chieu|toi|dem))?(?![a-z0-9])").find(p)?.let { mm ->
+                return fix(num(mm.groupValues[1]) ?: return null, 30, mm.groupValues[2])
             } ?: return null
         val h = num(m.groupValues[1]) ?: return null
         val g2 = m.groupValues[2]
@@ -107,20 +109,29 @@ object LocalCommands {
     private fun phone(p: String) = Regex("(?<!\\d)(\\+?\\d[\\d .-]{7,}\\d)").find(p)?.groupValues?.get(1)?.replace(Regex("[ .-]"), "")
 
     private val FILLERS = Regex("^(?:(?:cho|giup|dum|ho|giùm|voi|nhe|nha|di|toi|minh|em|anh|chi|ban|la|rang|:|,|-)\\s+)+")
+    /** Từ đệm có dấu: tránh nhầm "hồ"/"hộ", "tối"/"tôi" khi đã bỏ dấu. */
+    private val FILLERS_VI = Regex("^(?:(?:cho|giúp|dùm|hộ|giùm|với|nhé|nha|đi|tôi|mình|em|anh|chị|bạn|là|rằng|:|,|-)\\s+)+")
+    /** Chọn bộ từ đệm: câu có dấu thì so trên chữ gốc, câu gõ không dấu thì so trên chữ đã bỏ dấu. */
+    private fun fillerSource(text: String, p: String): Pair<String, Regex> {
+        val low = text.lowercase()
+        return if (low.length == p.length && low != p) low to FILLERS_VI else p to FILLERS
+    }
     /** Cắt phần nội dung sau mốc (giữ chữ gốc có dấu), bỏ các từ đệm đầu câu. */
     private fun contentAfter(text: String, p: String, from: Int): String {
         var start = from.coerceIn(0, text.length)
         // Cắt sau ":" / "là" / "rằng" / "nội dung" chỉ khi phía trước toàn là từ đệm
         // ("ghi chú là mua sữa" -> "mua sữa"; nhưng "nhớ số phòng là 302" giữ nguyên "số phòng là 302").
         Regex(":|(?<=\\s|^)(la|rang|noi dung(?: la)?|that|saying)(?=\\s)").find(p, start)?.let { m ->
-            val before = p.substring(start, m.range.first).trim()
-            if (before.isEmpty() || FILLERS.replace("$before ", "").isBlank()) start = m.range.last + 1
+            val (src0, fl0) = fillerSource(text, p)
+            val before = src0.substring(start, m.range.first).trim()
+            if (before.isEmpty() || fl0.replace("$before ", "").isBlank()) start = m.range.last + 1
         }
         while (start < p.length && (p[start].isWhitespace() || p[start] == ',')) start++
-        var rest = p.substring(start)
+        val (src, fl) = fillerSource(text, p)
+        var rest = src.substring(start)
         while (true) {
-            val m = FILLERS.find(rest) ?: break
-            start += m.range.last + 1; rest = p.substring(start)
+            val m = fl.find(rest) ?: break
+            start += m.range.last + 1; rest = src.substring(start)
         }
         return text.substring(start).trim().trimEnd('.', '!', '?')
     }
@@ -469,7 +480,8 @@ object LocalCommands {
     }
 
     private fun noteSave(context: Context, content: String, vietnamese: Boolean): String {
-        val r = ActionHandler.run(context, "save_note", mapOf("text" to content))
+        val args = mapOf<String, Any?>("text" to content)
+        val r = executor?.invoke("save_note", args) ?: ActionHandler.run(context, "save_note", args)
         return if (r["ok"] == true) (if (vietnamese) "Đã ghi chú: $content." else "Noted: $content.") else (r["message"] as? String ?: "")
     }
 
