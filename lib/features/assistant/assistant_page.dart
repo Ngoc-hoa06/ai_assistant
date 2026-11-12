@@ -304,7 +304,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
       if (['missingVoice', 'unavailable', 'error', 'timeout'].contains(_state['voiceStatus'])) Padding(
         padding: const EdgeInsets.all(8), child: Text(tr('Chưa phát được tiếng. Kiểm tra giọng đọc ngoại tuyến trong cài đặt Android.', 'Speech unavailable. Check offline voices in Android settings.'), style: const TextStyle(color: Colors.red))),
       Expanded(child: messages.isEmpty ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(
-        tr('Bạn muốn KiKi giúp gì?\nThử nhập: “Viết giúp tôi một lời chào”.\nKiKi trả lời bằng AI Gemini. Đừng gửi mật khẩu hay thông tin nhạy cảm.', 'How can KiKi help?\nTry: “Write a greeting for me”.\nKiKi answers with Gemini AI. Do not send passwords or sensitive data.'), textAlign: TextAlign.center)))
+        tr('Bạn muốn KiKi giúp gì?\nThử: “Đặt báo thức 6 giờ sáng”, “Hẹn giờ 10 phút”, “Mở YouTube”, “Thêm lịch họp 3 giờ chiều mai”, “Ghi chú mua sữa”.\nKiKi trả lời bằng AI Gemini. Đừng gửi mật khẩu hay thông tin nhạy cảm.', 'How can KiKi help?\nTry: “Set an alarm for 6 am”, “Timer 10 minutes”, “Open YouTube”, “Add a meeting tomorrow at 3 pm”, “Note: buy milk”.\nKiKi answers with Gemini AI. Do not send passwords or sensitive data.'), textAlign: TextAlign.center)))
         : ListView.builder(controller: _chatScroll, padding: const EdgeInsets.all(16), itemCount: messages.length,
           itemBuilder: (context, index) {
             final item = messages[index];

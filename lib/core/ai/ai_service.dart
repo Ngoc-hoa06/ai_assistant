@@ -4,6 +4,7 @@ import 'package:firebase_ai/firebase_ai.dart';
 import 'package:flutter/services.dart';
 
 import '../platform/assistant_channel.dart';
+import 'assistant_tools.dart';
 
 /// Gọi Gemini qua Firebase AI Logic (Gemini Developer API).
 ///
@@ -25,7 +26,10 @@ class AiService {
 
   /// Google Search chỉ có ở gói trả phí (Blaze). Nếu bị từ chối (hết quota /
   /// không có quyền), tắt tìm kiếm cho phiên chạy này và hỏi lại không tìm kiếm.
-  bool _searchEnabled = true;
+  /// Đổi thành true sau khi nâng Firebase lên gói Blaze.
+  static const bool googleSearchAvailable = false;
+  bool _searchEnabled = googleSearchAvailable;
+  static const int _maxToolRounds = 4;
 
   /// Gắn bộ xử lý cuộc gọi từ Android. Gọi một lần trong main().
   void attach() {
@@ -68,20 +72,24 @@ class AiService {
             'Your replies are often read aloud, so keep them short and natural '
             '(usually 1–4 sentences), use plain text only: no markdown, no bullet '
             'symbols, no emoji. Do not invent facts; say when you are unsure. '
-            'You cannot yet open other apps, read email, or manage calendars; '
-            'if asked, say this feature is not connected yet and offer what you can do.'
+            'You cannot read email or act inside other apps yet; if asked, say so and offer what you can do.'
         : 'Bạn là $assistant, trợ lý cá nhân song ngữ Việt–Anh trong một ứng dụng di động. '
             'Trả lời bằng ngôn ngữ người dùng đang dùng. Câu trả lời thường được đọc '
             'thành tiếng nên hãy ngắn gọn, tự nhiên (thường 1–4 câu), chỉ dùng văn bản '
             'thường: không markdown, không ký hiệu gạch đầu dòng, không emoji. '
-            'Không bịa thông tin; nói rõ khi không chắc chắn. Hiện bạn chưa thể mở '
-            'ứng dụng khác, đọc email hay quản lý lịch; nếu được yêu cầu, hãy nói '
-            'tính năng này chưa kết nối và gợi ý việc bạn có thể làm.';
+            'Không bịa thông tin; nói rõ khi không chắc chắn. Hiện bạn chưa đọc được '
+            'email hay thao tác bên trong ứng dụng khác; nếu được yêu cầu, hãy nói rõ '
+            'và gợi ý việc bạn có thể làm.';
     return FirebaseAI.googleAI().generativeModel(
       model: modelName,
-      systemInstruction: Content.system(instruction + _knowledge(english, useSearch)),
-      // Cho phép Gemini tự tìm trên Google khi cần thông tin mới / cụ thể.
-      tools: useSearch ? [Tool.googleSearch()] : null,
+      systemInstruction: Content.system(instruction +
+          (english ? toolInstructionEn : toolInstructionVi) +
+          _knowledge(english, useSearch)),
+      // Chức năng trên điện thoại + (nếu có) Google Search.
+      tools: [
+        Tool.functionDeclarations(assistantFunctions),
+        if (useSearch) Tool.googleSearch(),
+      ],
     );
   }
 
@@ -145,6 +153,14 @@ class AiService {
         _chat = _model(english: english, name: name).startChat(history: kept);
         response = await _chat!.sendMessage(Content.text(text)).timeout(_timeout);
       }
+      // Gemini yêu cầu thực hiện chức năng -> chạy trên Android -> gửi kết quả lại.
+      for (var round = 0; round < _maxToolRounds && response.functionCalls.isNotEmpty; round++) {
+        final parts = <Part>[];
+        for (final call in response.functionCalls) {
+          parts.add(FunctionResponse(call.name, await _runAction(call.name, call.args)));
+        }
+        response = await _chat!.sendMessage(Content('function', parts)).timeout(_timeout);
+      }
       final out = _clean(response.text ?? '');
       if (out.isEmpty) {
         throw PlatformException(code: 'empty', message: 'Empty AI response');
@@ -189,6 +205,16 @@ class AiService {
                   ? 'network'
                   : 'error';
       throw PlatformException(code: code, message: detail);
+    }
+  }
+
+  Future<Map<String, Object?>> _runAction(String name, Map<String, Object?> args) async {
+    try {
+      final result = await AssistantChannel.instance
+          .invokeMapMethod<String, Object?>('runAction', {'name': name, 'args': args});
+      return result ?? {'ok': false, 'message': 'Không có kết quả'};
+    } catch (e) {
+      return {'ok': false, 'message': 'Lỗi khi thực hiện: $e'};
     }
   }
 

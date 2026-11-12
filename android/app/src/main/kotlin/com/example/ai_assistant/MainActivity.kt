@@ -65,6 +65,11 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                             result.success(null)
                         }
+                        "runAction" -> {
+                            val name = call.argument<String>("name").orEmpty()
+                            val args = call.argument<Map<*, *>>("args") ?: emptyMap<String, Any>()
+                            result.success(ActionHandler.run(applicationContext, name, args))
+                        }
                         "state" -> result.success(AssistantState.snapshot() + permissionState())
                         "config" -> result.success(AssistantConfig.load(this).map())
                         "saveConfig" -> {
