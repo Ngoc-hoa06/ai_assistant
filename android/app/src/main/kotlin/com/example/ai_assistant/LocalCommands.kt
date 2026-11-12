@@ -16,6 +16,9 @@ import java.time.temporal.TemporalAdjusters
  * - Câu hỏi kiến thức / viết / dịch / lên lịch trình... trả về null để chuyển cho AI.
  */
 object LocalCommands {
+    /** Dùng cho kiểm thử: thay việc thực thi thật (mở app, đặt báo thức...) bằng hàm ghi lại. */
+    internal var executor: ((String, Map<String, Any?>) -> Map<String, Any>)? = null
+
     // ---------- Chuẩn hóa ----------
     private fun fold(c: Char): Char {
         if (c == 'đ' || c == 'Đ') return 'd'
@@ -45,7 +48,7 @@ object LocalCommands {
     private val N = "(\\d{1,3}|" + WORD_NUM.keys.sortedByDescending { it.length }.joinToString("|") + ")"
     private fun num(s: String?) = s?.trim()?.let { it.toIntOrNull() ?: WORD_NUM[it] }
 
-    private fun parseTime(p: String): LocalTime? {
+    internal fun parseTime(p: String): LocalTime? {
         val m = Regex("(?<![\\d/])$N\\s*(?:gio|h|:|o'?clock)\\s*(ruoi|kem\\s*$N|$N)?\\s*(?:phut)?\\s*(sang|trua|chieu|toi|dem|am|pm)?(?![\\d/])").find(p)
             ?: Regex("(?<![\\d/])$N\\s*(am|pm)").find(p)?.let { mm ->
                 return fix(num(mm.groupValues[1]) ?: return null, 0, mm.groupValues[2])
@@ -69,7 +72,7 @@ object LocalCommands {
         return if (h in 0..23 && m in 0..59) LocalTime.of(h, m) else null
     }
 
-    private fun parseSeconds(p: String): Int? {
+    internal fun parseSeconds(p: String): Int? {
         if (has(p, "nua tieng", "nua gio", "half an hour")) return 1800
         var total = 0; var found = false
         Regex("$N\\s*(tieng|gio|hours?|phut|minutes?|mins?|giay|seconds?|secs?)(\\s*ruoi)?").findAll(p).forEach { m ->
@@ -83,7 +86,7 @@ object LocalCommands {
         return if (found && total in 1..86400) total else null
     }
 
-    private fun parseDate(p: String): LocalDate? {
+    internal fun parseDate(p: String): LocalDate? {
         val today = LocalDate.now()
         if (has(p, "ngay kia", "ngay mot")) return today.plusDays(2)
         if (has(p, "mai", "ngay mai", "tomorrow")) return today.plusDays(1)
@@ -107,31 +110,35 @@ object LocalCommands {
     /** Cắt phần nội dung sau mốc (giữ chữ gốc có dấu), bỏ các từ đệm đầu câu. */
     private fun contentAfter(text: String, p: String, from: Int): String {
         var start = from.coerceIn(0, text.length)
-        // Ưu tiên nội dung sau dấu ":" hoặc " là " / " rằng " / "nội dung".
-        Regex(":|(?<=\\s)(la|rang|noi dung(?: la)?|that|saying)(?=\\s)").find(p, start)?.let { start = it.range.last + 1 }
+        // Cắt sau ":" / "là" / "rằng" / "nội dung" chỉ khi phía trước toàn là từ đệm
+        // ("ghi chú là mua sữa" -> "mua sữa"; nhưng "nhớ số phòng là 302" giữ nguyên "số phòng là 302").
+        Regex(":|(?<=\\s|^)(la|rang|noi dung(?: la)?|that|saying)(?=\\s)").find(p, start)?.let { m ->
+            val before = p.substring(start, m.range.first).trim()
+            if (before.isEmpty() || FILLERS.replace("$before ", "").isBlank()) start = m.range.last + 1
+        }
+        while (start < p.length && (p[start].isWhitespace() || p[start] == ',')) start++
         var rest = p.substring(start)
         while (true) {
             val m = FILLERS.find(rest) ?: break
-            if (m.range.last < 0) break
             start += m.range.last + 1; rest = p.substring(start)
         }
         return text.substring(start).trim().trimEnd('.', '!', '?')
     }
 
     /** Bỏ các cụm chỉ thời gian khỏi câu gốc để lấy nội dung lời nhắc / việc. */
-    private fun stripTime(s: String): String = s
+    internal fun stripTime(s: String): String = s
         .replace(Regex("(?i)\\b(sau|trong)\\s+(\\d+|nửa)\\s*(tiếng|giờ|phút|giây)(\\s*rưỡi)?(\\s*\\d+\\s*phút)?"), " ")
         .replace(Regex("(?i)(lúc|vào lúc|vào|khoảng)?\\s*\\d{1,2}\\s*(giờ|h|:)\\s*(\\d{1,2}|rưỡi|kém\\s*\\d+)?\\s*(phút)?"), " ")
         .replace(Regex("(?i)\\b\\d{1,2}\\s*(am|pm)\\b"), " ")
         .replace(Regex("(?i)(ngày mai|ngày kia|ngày mốt|hôm nay|tối nay|chiều nay|sáng nay|tuần sau|tuần tới|chủ nhật|thứ\\s*(hai|ba|tư|năm|sáu|bảy|\\d))"), " ")
         .replace(Regex("(?i)(?<=^|\\s)(mai|sáng|trưa|chiều|tối|đêm|ngày\\s*\\d{1,2}(\\s*(tháng|/)\\s*\\d{1,2})?)(?=\\s|$|[,.])"), " ")
         .replace(Regex("\\s+"), " ").trim()
-    private fun cleanLead(s: String): String = s
+    internal fun cleanLead(s: String): String = s
         .replace(Regex("(?i)^((hãy|giúp|giùm|hộ|cho|tôi|mình|em|anh|chị|là|rằng|để|phải|việc|về|nhé|nha|với|:|,|-)\\s+)+"), "")
         .replace(Regex("(?i)\\s+(nhé|nha|nhé bạn|giúp tôi|giùm tôi|với)$"), "").trim().trimEnd('.', '!', '?', ',')
 
     /** Thời điểm nhắc từ câu nói: "sau 10 phút", "8 giờ tối", "mai 7 giờ"... */
-    private fun reminderTime(p: String): Long? {
+    internal fun reminderTime(p: String): Long? {
         val zone = java.time.ZoneId.systemDefault()
         if (Regex("\\b(sau|trong|in)\\b").containsMatchIn(p)) parseSeconds(p)?.let { return System.currentTimeMillis() + it * 1000L }
         val time = parseTime(p) ?: return null
@@ -160,7 +167,7 @@ object LocalCommands {
         val text = original.trim()
         val p = plain(text)
         fun t(vi: String, en: String) = if (vietnamese) vi else en
-        fun act(name: String, args: Map<String, Any?>) = ActionHandler.run(context, name, args)
+        fun act(name: String, args: Map<String, Any?>) = executor?.invoke(name, args) ?: ActionHandler.run(context, name, args)
         fun say(r: Map<String, Any>) = r["message"] as? String ?: ""
 
         // 0) Hủy / bổ sung cho câu hỏi lại trước đó
@@ -282,12 +289,19 @@ object LocalCommands {
         }
 
         // 2) Tin nhắn (đặt trước ghi chú: "ghi giúp tôi tin nhắn" là soạn tin)
-        find(p, "tin nhan", "nhan tin", "soan tin", "sms", "text message", "send a text", "message")?.let { r ->
+        val noteFirst = has(p, "ghi chu", "ghi lai", "ghi nho", "nho giup", "nho gium", "nho dum", "them viec", "nhac toi", "nhac minh")
+        (find(p, "tin nhan", "nhan tin", "nhan cho", "soan tin", "sms", "text message", "send a text", "message")
+            ?: Regex("^(?:hay |ban |lam on )?nhan(?= )").find(p)?.range)?.let { r ->
             if (aiLike && !has(p, "gui", "nhan cho", "send")) return@let
+            if (noteFirst && !has(p, "ghi giup", "ghi gium", "ghi dum")) return@let
             val number = phone(p)
-            val body = contentAfter(text, p, r.last + 1).let { b -> number?.let { n -> b.replace(Regex("\\+?" + n.toCharArray().joinToString("[ .-]?")), "").trim() } ?: b }
-                .removePrefix("cho").trim()
-            if (number == null && body.isBlank()) return say(act("compose_sms", mapOf("phone_number" to "", "message" to "")))
+            val numberEnd = Regex("(?<!\\d)\\+?\\d[\\d .-]{7,}\\d").find(p)?.range?.last?.plus(1)
+            val body = contentAfter(text, p, maxOf(r.last + 1, numberEnd ?: 0))
+                .let { if (number == null) it.replace(Regex("(?i)^(cho|tới|đến)\\s+"), "") else it }.trim()
+            if (number == null && body.isBlank()) {
+                if (Regex("^(?:mo|vao|open)\\b").containsMatchIn(p)) return@let // "vào tin nhắn" = mở app Tin nhắn
+                return say(act("compose_sms", mapOf("phone_number" to "", "message" to "")))
+            }
             if (number == null) {
                 // "nhắn cho Nam là mai họp" -> tìm Nam trong danh bạ
                 val m = Regex("(?:cho|toi|den|to)\\s+(.+?)(?:\\s+(?:la|rang|noi dung|that|saying)\\b|:|$)").find(p, r.last + 1)
@@ -308,7 +322,7 @@ object LocalCommands {
         }
 
         // 3) Gọi điện
-        if (has(p, "goi dien", "goi cho", "goi so", "quay so", "call", "dial") || Regex("^goi\\s").containsMatchIn(p)) {
+        if (!noteFirst && (has(p, "goi dien", "goi cho", "goi so", "quay so", "call", "dial") || Regex("^goi\\s").containsMatchIn(p))) {
             if (!(aiLike && phone(p) == null)) {
                 phone(p)?.let { return say(act("dial_phone", mapOf("phone_number" to it))) }
                 val who = Regex("(?:goi dien cho|goi dien toi|goi cho|goi toi|goi|call|dial)\\s+(?:cho\\s+)?(.{2,40}?)(?:\\s+(?:nhe|nha|giup toi|di|ngay))*$").find(p)
@@ -331,11 +345,11 @@ object LocalCommands {
             return if (notes.isEmpty()) t("Bạn chưa có ghi chú nào.", "You have no notes yet.")
             else t("Ghi chú gần nhất: ", "Recent notes: ") + notes.takeLast(5).joinToString("; ") { it.substringAfter(": ") } + "."
         }
-        find(p, "ghi chu", "ghi lai", "ghi nho", "ghi giup", "ghi dum", "nho giup", "nho dum", "nho ho", "luu lai", "so tay", "take a note", "note that", "make a note", "jot down")?.let { r ->
+        find(p, "ghi chu", "ghi lai", "ghi nho", "ghi giup", "ghi gium", "ghi dum", "nho giup", "nho gium", "nho dum", "nho ho", "luu lai", "so tay", "take a note", "note that", "make a note", "jot down")?.let { r ->
             if (aiLike && !has(p, "ghi chu", "note")) return@let
             if (has(p, "bao thuc", "hen gio", "lich hop")) return@let
             var from = r.last + 1
-            find(p.substring(from), "viet", "ghi", "rang", "la")?.let { v -> if (v.first < 25) from += v.last + 1 }
+            find(p.substring(from), "viet", "ghi")?.let { v -> if (v.first < 25) from += v.last + 1 }
             val content = contentAfter(text, p, from)
             return if (content.length >= 2) noteSave(context, content, vietnamese)
             else ask("note", t("Bạn muốn ghi chú nội dung gì?", "What should I note?"))
@@ -367,7 +381,7 @@ object LocalCommands {
             listOf("do sang", "man hinh", "brightness", "display") to "display", listOf("pin", "battery") to "battery",
             listOf("am thanh", "chuong", "sound") to "sound", listOf("vi tri", "dinh vi", "location", "gps") to "location",
             listOf("tai khoan", "accounts") to "accounts", listOf("ung dung", "apps") to "apps")
-        if (has(p, "cai dat", "thiet lap", "setting", "settings") || (has(p, "mo", "open", "bat", "tat") && settings.any { (k, _) -> k.any { has(p, it) } } && !has(p, "den pin"))) {
+        if (!aiLike) if (has(p, "cai dat", "thiet lap", "setting", "settings") || (has(p, "mo", "open", "bat", "tat") && settings.any { (k, _) -> k.any { has(p, it) } } && !has(p, "den pin"))) {
             val section = settings.firstOrNull { (k, _) -> k.any { has(p, it) } }?.second ?: "main"
             return say(act("open_settings", mapOf("section" to section)))
         }

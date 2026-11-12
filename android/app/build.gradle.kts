@@ -32,6 +32,11 @@ android {
         versionName = flutter.versionName
     }
 
+    testOptions {
+        // Cho phép gọi lớp Android (Context...) trong kiểm thử trên máy tính, trả giá trị mặc định
+        unitTests.isReturnDefaultValues = true
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
@@ -49,4 +54,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Kiểm thử bộ hiểu lệnh (chạy trên máy tính, không cần điện thoại)
+    testImplementation("junit:junit:4.13.2")
 }
