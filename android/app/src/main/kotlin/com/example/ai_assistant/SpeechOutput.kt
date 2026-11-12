@@ -20,6 +20,9 @@ class SpeechOutput(context: Context, private val changed: (String) -> Unit) {
     private var completion: (() -> Unit)? = null
     private var pending: Pair<String, String>? = null
     private var watchdog: Runnable? = null
+    private var lastChunk: String? = null
+
+    private fun base(id: String?) = id?.substringBefore('#')
 
     init {
         try {
@@ -33,11 +36,12 @@ class SpeechOutput(context: Context, private val changed: (String) -> Unit) {
                                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                             engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                                override fun onStart(id: String?) { handler.post { if (id == current && !closed) changed("speaking") } }
-                                override fun onDone(id: String?) { handler.post { finish(id, "ready") } }
+                                override fun onStart(id: String?) { handler.post { if (base(id) == current && !closed) changed("speaking") } }
+                                // Chỉ kết thúc khi đọc xong câu cuối cùng.
+                                override fun onDone(id: String?) { handler.post { if (id != null && id == lastChunk) finish(base(id), "ready") } }
                                 @Deprecated("Deprecated in Android")
-                                override fun onError(id: String?) { handler.post { finish(id, "error") } }
-                                override fun onError(id: String?, code: Int) { handler.post { finish(id, "error") } }
+                                override fun onError(id: String?) { handler.post { finish(base(id), "error") } }
+                                override fun onError(id: String?, code: Int) { handler.post { finish(base(id), "error") } }
                             })
                             pending?.let { (text, language) -> pending = null; play(text, language) }
                         } else if (current != null) finish(current, "unavailable")
@@ -57,7 +61,10 @@ class SpeechOutput(context: Context, private val changed: (String) -> Unit) {
             val id = current
             try { engine?.stop() } catch (_: Exception) { }
             finish(id, "timeout")
-        }.also { handler.postDelayed(it, 20000) }
+        }.also {
+            // Thời gian chờ theo độ dài: ~90 ms/ký tự + 15 s, tối đa 5 phút (trước đây cố định 20 s nên câu dài bị cắt).
+            handler.postDelayed(it, (15000L + text.length * 90L).coerceAtMost(300000L))
+        }
         when {
             failed -> finish(current, "unavailable")
             ready -> play(text, language)
@@ -71,13 +78,24 @@ class SpeechOutput(context: Context, private val changed: (String) -> Unit) {
             val tts = engine ?: run { finish(id, "unavailable"); return }
             val locale = Locale.forLanguageTag(language)
             // Never silently select a network voice or a different language.
+            // Ưu tiên: đúng quốc gia > chất lượng cao > độ trễ thấp.
             val voice = tts.voices?.filter {
                 it.locale.language == locale.language && !it.isNetworkConnectionRequired &&
                     !it.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
-            }?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == locale.country }.thenBy { it.name })?.firstOrNull()
+            }?.sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == locale.country }
+                .thenByDescending { it.quality }
+                .thenBy { it.latency }
+                .thenBy { it.name })?.firstOrNull()
             if (voice == null) { finish(id, "missingVoice"); return }
-            if (tts.setVoice(voice) != TextToSpeech.SUCCESS || tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
-                finish(id, "error")
+            if (tts.setVoice(voice) != TextToSpeech.SUCCESS) { finish(id, "error"); return }
+            tts.setSpeechRate(0.95f) // chậm hơn một chút cho rõ
+            tts.setPitch(1.0f)
+            val chunks = SpeechText.chunks(SpeechText.normalize(text, locale.language == "vi"))
+            if (chunks.isEmpty()) { finish(id, "ready"); return }
+            lastChunk = "$id#${chunks.size - 1}"
+            chunks.forEachIndexed { index, chunk ->
+                val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                if (tts.speak(chunk, mode, null, "$id#$index") != TextToSpeech.SUCCESS) { finish(id, "error"); return }
             }
         } catch (_: Exception) { finish(id, "error") }
     }
@@ -86,6 +104,7 @@ class SpeechOutput(context: Context, private val changed: (String) -> Unit) {
         if (closed || id == null || id != current) return
         current = null
         pending = null
+        lastChunk = null
         watchdog?.let { handler.removeCallbacks(it) }; watchdog = null
         val done = completion; completion = null
         changed(status)
@@ -106,5 +125,47 @@ class SpeechOutput(context: Context, private val changed: (String) -> Unit) {
         closed = true
         try { engine?.shutdown() } catch (_: Exception) { }
         engine = null
+    }
+}
+
+
+/** Chuẩn bị văn bản cho bộ đọc: bỏ ký hiệu/link, đọc giờ tự nhiên, tách câu. */
+object SpeechText {
+    fun normalize(input: String, vietnamese: Boolean): String {
+        var t = input
+        t = t.replace(Regex("https?://\\S+|www\\.\\S+"), if (vietnamese) "đường link" else "a link")
+        t = t.replace(Regex("[*_`#>|~]"), " ")
+        t = t.replace(Regex("[\\p{So}\\p{Cn}\\x{1F000}-\\x{1FFFF}\\x{2600}-\\x{27BF}]"), " ") // emoji, biểu tượng
+        if (vietnamese) {
+            // 6h30 / 6:30 -> 6 giờ 30 ; 6h -> 6 giờ
+            t = t.replace(Regex("\\b(\\d{1,2})[h:](\\d{2})\\b"), "$1 giờ $2")
+            t = t.replace(Regex("\\b(\\d{1,2})h\\b"), "$1 giờ")
+            t = t.replace("%", " phần trăm").replace("&", " và ")
+        } else {
+            t = t.replace("&", " and ")
+        }
+        t = t.replace(Regex("\\s*/\\s*"), ", ")
+        t = t.replace(Regex("[()\\[\\]{}]"), ", ")
+        t = t.replace("…", ". ").replace(Regex("\\.{2,}"), ". ")
+        t = t.replace(Regex("\\s*[-–—]\\s+"), ", ")
+        t = t.replace(Regex("\\s*,(\\s*,)+"), ",")
+        t = t.replace(Regex("[ \\t]+"), " ")
+        return t.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(". ").replace(Regex("([.!?])\\s*\\.\\s"), "$1 ").trim()
+    }
+
+    /** Tách theo câu, mỗi đoạn tối đa ~280 ký tự để đọc mượt và có nghỉ tự nhiên. */
+    fun chunks(text: String, max: Int = 280): List<String> {
+        val sentences = text.split(Regex("(?<=[.!?;])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+        val out = mutableListOf<String>()
+        for (sentence in sentences) {
+            var rest = sentence
+            while (rest.length > max) {
+                val cut = rest.lastIndexOf(',', max).takeIf { it > max / 2 } ?: rest.lastIndexOf(' ', max).takeIf { it > 0 } ?: max
+                out += rest.substring(0, cut + 1).trim()
+                rest = rest.substring(cut + 1).trim()
+            }
+            if (rest.isNotEmpty()) out += rest
+        }
+        return out
     }
 }
