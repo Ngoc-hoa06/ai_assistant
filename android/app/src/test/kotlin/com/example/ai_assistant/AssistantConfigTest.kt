@@ -31,4 +31,16 @@ class AssistantConfigTest {
         assertEquals("bật đèn pin".let { AssistantConfig.normalize(it) }, lan.findWake("hey Lan bật đèn pin"))
         assertEquals(null, lan.findWake("hôm nay trời đẹp"))
     }
+
+    @Test fun voiceSettingsRoundTrip() {
+        val base = AssistantConfig().map().toMutableMap()
+        base["speechRate"] = 120; base["pitch"] = "90"; base["onboarded"] = true
+        val c = AssistantConfig.fromMap(base)
+        assertEquals(120, c.speechRate); assertEquals(90, c.pitch); assertEquals(true, c.onboarded)
+        assertEquals(null, c.validate())
+        // Giá trị lạ bị kẹp về khoảng hợp lệ, bản cũ thiếu khóa dùng mặc định.
+        base["speechRate"] = 999; base.remove("pitch")
+        val d = AssistantConfig.fromMap(base)
+        assertEquals(200, d.speechRate); assertEquals(100, d.pitch)
+    }
 }

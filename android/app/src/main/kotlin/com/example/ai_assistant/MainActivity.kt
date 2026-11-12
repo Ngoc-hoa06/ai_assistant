@@ -12,6 +12,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
     private var visible = false
+    private var preview: SpeechOutput? = null
     private var permissionResult: MethodChannel.Result? = null
     override fun onResume() { super.onResume(); visible = true }
     override fun onPause() { visible = false; super.onPause() }
@@ -119,6 +120,14 @@ class MainActivity : FlutterFragmentActivity() {
                             else if (!AssistantConfig.save(this, config)) result.error("SAVE", "Could not save", null)
                             else result.success(config.map())
                         }
+                        "previewVoice" -> {
+                            // Nghe thử giọng với tốc độ/cao độ đang chỉnh (chưa cần lưu).
+                            val out = preview ?: SpeechOutput(this) { }.also { preview = it }
+                            out.rate = (call.argument<Int>("speechRate") ?: 95).coerceIn(50, 200) / 100f
+                            out.pitch = (call.argument<Int>("pitch") ?: 100).coerceIn(50, 200) / 100f
+                            out.speak(call.argument<String>("text").orEmpty(), call.argument<String>("language") ?: "vi-VN") { }
+                            result.success(null)
+                        }
                         "overlaySettings" -> {
                             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                             result.success(null)
@@ -191,6 +200,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
     override fun onDestroy() {
+        preview?.close(); preview = null
         AiBridge.channel = null
         permissionResult?.error("CLOSED", "Activity closed", null)
         permissionResult = null

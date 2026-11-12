@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../../core/platform/assistant_channel.dart';
 import '../privacy/data_choices_page.dart';
 import 'grounding_view.dart';
+import 'welcome_page.dart';
 
 class AssistantPage extends StatefulWidget {
   const AssistantPage({super.key});
@@ -32,6 +33,9 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
   bool _polling = false;
   bool _loadedConfig = false;
   bool _wakeAuto = false;
+  double _speechRate = 95;
+  double _pitch = 100;
+  bool _onboarded = false;
   Map<String, dynamic> _personal = {};
   final _todoInput = TextEditingController();
   /// Tên trợ lý do người dùng đặt (mỗi người một tên).
@@ -86,8 +90,12 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
       _language = config['language'] as String;
       _english = config['english'] == true;
       _wakeAuto = config['wakeAuto'] == true;
+      _speechRate = ((config['speechRate'] as num?) ?? 95).toDouble();
+      _pitch = ((config['pitch'] as num?) ?? 100).toDouble();
+      _onboarded = config['onboarded'] == true;
       _loadedConfig = true;
       await _refresh();
+      if (!_onboarded && mounted) await _welcome();
       final seen = await _channel.invokeMethod<bool>('guideSeen');
       if (mounted && seen == false) {
         WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _showGuide(); });
@@ -119,6 +127,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
 
   Map<String, dynamic> _config() => {
     'name': _name.text.trim(), 'english': _english, 'language': _language, 'wakeAuto': _wakeAuto,
+    'speechRate': _speechRate.round(), 'pitch': _pitch.round(), 'onboarded': _onboarded,
     for (final entry in _phrases.entries)
       entry.key: entry.value.text.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
   };
@@ -128,6 +137,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
     'bare_stop' => tr('Không gán riêng “Dừng” hoặc “Stop”. Hãy nói rõ tác vụ.', 'Do not assign bare “Stop” or “Dừng”. Specify the task.'),
     'target' => tr('Lệnh dừng cần ít nhất hai từ, nêu rõ tác vụ.', 'Stop commands need at least two words identifying a task.'),
     'name' => tr('Tên trợ lý cần từ 1 đến 24 ký tự.', 'Assistant name must contain 1–24 characters.'),
+    'voice' => tr('Tốc độ và cao độ cần trong khoảng 50–200%.', 'Speed and pitch must be 50–200%.'),
     _ => tr('Mỗi mục cần 1–6 câu, tối đa 80 ký tự mỗi câu.', 'Each group needs 1–6 phrases, up to 80 characters each.'),
   };
 
@@ -151,6 +161,33 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
     } catch (_) {
       if (mounted) setState(() { _error = tr('Chưa kết nối được phần Android. Hãy Stop rồi Run lại.', 'Android integration unavailable. Stop and run the app again.'); });
     } finally { if (mounted) setState(() { _busy = false; }); }
+  }
+
+  /// Lần đầu mở app: màn chào đặt tên, ngôn ngữ, giọng đọc.
+  Future<void> _welcome() async {
+    if (_running) return;
+    final result = await Navigator.of(context).push<Map<String, dynamic>>(MaterialPageRoute(fullscreenDialog: true, builder: (_) => WelcomePage(
+      initialName: _assistant, initialLanguage: _language, speechRate: _speechRate.round(), pitch: _pitch.round(),
+    )));
+    if (result == null || !mounted) return;
+    setState(() {
+      _name.text = result['name'] as String;
+      _language = result['language'] as String;
+      _english = result['english'] == true;
+      _speechRate = (result['speechRate'] as int).toDouble();
+      _pitch = (result['pitch'] as int).toDouble();
+      _onboarded = true;
+    });
+    await _action('saveConfig');
+  }
+
+  Future<void> _previewVoice() async {
+    try {
+      await _channel.invokeMethod('previewVoice', {
+        'text': tr('Xin chào, mình là $_assistant. Đây là giọng đọc với tốc độ hiện tại.', 'Hi, I am $_assistant. This is how I sound now.'),
+        'language': _language, 'speechRate': _speechRate.round(), 'pitch': _pitch.round(),
+      });
+    } catch (_) {}
   }
 
   Future<void> _start() async {
@@ -526,6 +563,18 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
           for (final entry in _phrases.entries) Padding(padding: const EdgeInsets.only(top: 18), child: TextField(controller: entry.value, enabled: !_running && !_busy, minLines: 2, maxLines: 4, decoration: InputDecoration(labelText: _label(entry.key), alignLabelWithHint: true, border: const OutlineInputBorder()))),
           const SizedBox(height: 18),
           FilledButton(onPressed: _running || _busy || !_loadedConfig ? null : () => _action('saveConfig'), child: Text(tr('Lưu tên và câu lệnh', 'Save name and phrases'))),
+        ]),
+        _card([
+          Text(tr('Giọng đọc', 'Voice'), style: const TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          VoiceSliders(rate: _speechRate, pitch: _pitch, english: _english, enabled: !_running && !_busy,
+              onRate: (v) => setState(() { _speechRate = v; }), onPitch: (v) => setState(() { _pitch = v; })),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            OutlinedButton.icon(onPressed: _busy ? null : _previewVoice, icon: const Icon(Icons.play_arrow), label: Text(tr('Nghe thử', 'Preview'))),
+            FilledButton(onPressed: _running || _busy || !_loadedConfig ? null : () => _action('saveConfig'), child: Text(tr('Lưu giọng đọc', 'Save voice'))),
+            TextButton(onPressed: _running || _busy || !_loadedConfig ? null : _welcome, child: Text(tr('Mở lại màn chào', 'Show welcome again'))),
+          ]),
+          if (_running) Padding(padding: const EdgeInsets.only(top: 6), child: Text(tr('Tắt hoàn toàn phiên trợ lý để đổi giọng.', 'Shut down the session to change the voice.'), style: const TextStyle(color: Colors.black54))),
         ]),
         const SizedBox(height: 14),
         Text(tr('AI dùng Gemini qua Firebase: nội dung bạn nói/gõ được gửi tới Google để trả lời. Chưa có thao tác ứng dụng khác, nút vật lý hay bộ nhận câu đánh thức. Ứng dụng không lưu lịch sử. Dịch vụ nhận giọng nói của thiết bị có thể xử lý âm thanh qua mạng.', 'AI uses Gemini via Firebase: what you say or type is sent to Google to reply. Actions in other apps, hardware shortcuts and wake-word detection are not connected. The app keeps no history. The device speech service may process audio online.'), style: const TextStyle(color: Colors.black54, height: 1.5)),

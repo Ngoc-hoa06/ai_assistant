@@ -510,6 +510,8 @@ class AssistantService : Service() {
         AssistantState.addMessage("assistant", text, extra)
         panel?.visibility = View.VISIBLE
         clampOverlay()
+        speechOutput?.rate = config.speechRate / 100f
+        speechOutput?.pitch = config.pitch / 100f
         speechOutput?.speak(text, config.language) {
             if (standbyAfterSpeech) {
                 standbyAfterSpeech = false

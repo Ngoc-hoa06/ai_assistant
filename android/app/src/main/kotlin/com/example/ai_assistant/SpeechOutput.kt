@@ -21,6 +21,9 @@ class SpeechOutput(context: Context, private val changed: (String) -> Unit) {
     private var pending: Pair<String, String>? = null
     private var watchdog: Runnable? = null
     private var lastChunk: String? = null
+    /** Tốc độ và cao độ (1.0 = bình thường), lấy từ cài đặt người dùng. */
+    var rate = 0.95f
+    var pitch = 1.0f
 
     private fun base(id: String?) = id?.substringBefore('#')
 
@@ -88,8 +91,8 @@ class SpeechOutput(context: Context, private val changed: (String) -> Unit) {
                 .thenBy { it.name })?.firstOrNull()
             if (voice == null) { finish(id, "missingVoice"); return }
             if (tts.setVoice(voice) != TextToSpeech.SUCCESS) { finish(id, "error"); return }
-            tts.setSpeechRate(0.95f) // chậm hơn một chút cho rõ
-            tts.setPitch(1.0f)
+            tts.setSpeechRate(rate)
+            tts.setPitch(pitch)
             val chunks = SpeechText.chunks(SpeechText.normalize(text, locale.language == "vi"))
             if (chunks.isEmpty()) { finish(id, "ready"); return }
             lastChunk = "$id#${chunks.size - 1}"

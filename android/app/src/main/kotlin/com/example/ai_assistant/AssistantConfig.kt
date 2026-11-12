@@ -17,13 +17,19 @@ data class AssistantConfig(
     val language: String = "vi-VN",
     val english: Boolean = false,
     /** Tự nghe câu gọi (xử lý trên máy) khi phiên đang bật và màn hình mở. */
-    val wakeAuto: Boolean = false
+    val wakeAuto: Boolean = false,
+    /** Tốc độ đọc theo %, 100 = bình thường. */
+    val speechRate: Int = 95,
+    /** Cao độ giọng theo %, 100 = bình thường. */
+    val pitch: Int = 100,
+    /** Đã qua màn hình chào lần đầu. */
+    val onboarded: Boolean = false
 ) {
     fun map(): Map<String, Any> = mapOf(
         "name" to name, "wake" to wake, "stopListening" to stopListening,
         "stopSpeaking" to stopSpeaking, "stopSearching" to stopSearching,
         "standby" to standby, "language" to language, "english" to english,
-        "wakeAuto" to wakeAuto
+        "wakeAuto" to wakeAuto, "speechRate" to speechRate, "pitch" to pitch, "onboarded" to onboarded
     )
 
     /** Câu gọi luôn bám theo tên trợ lý người dùng đặt, cộng các câu tự thêm. */
@@ -82,6 +88,7 @@ data class AssistantConfig(
     fun validate(): String? {
         if (name.isBlank() || name.length > 24) return "name"
         if (language !in listOf("vi-VN", "en-US")) return "language"
+        if (speechRate !in 50..200 || pitch !in 50..200) return "voice"
         val used = mutableSetOf<String>()
         for (group in listOf(wake, stopListening, stopSpeaking, stopSearching, standby)) {
             if (group.isEmpty() || group.size > 6) return "phrases"
@@ -102,6 +109,8 @@ data class AssistantConfig(
         fun normalize(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFC)
             .lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\p{S}]"), " ")
             .trim().replace(Regex("\\s+"), " ")
+        private fun percent(v: Any?, default: Int): Int =
+            ((v as? Number)?.toInt() ?: (v as? String)?.toIntOrNull() ?: default).coerceIn(50, 200)
         fun fromMap(value: Map<*, *>): AssistantConfig {
             fun list(key: String): List<String> = (value[key] as? List<*>)
                 ?.map { (it as? String ?: throw IllegalArgumentException("phrases")).trim() }
@@ -111,7 +120,9 @@ data class AssistantConfig(
                 stopListening = list("stopListening"), stopSpeaking = list("stopSpeaking"),
                 stopSearching = list("stopSearching"), standby = list("standby"),
                 language = value["language"] as? String ?: "vi-VN", english = value["english"] == true,
-                wakeAuto = value["wakeAuto"] == true
+                wakeAuto = value["wakeAuto"] == true,
+                speechRate = percent(value["speechRate"], 95), pitch = percent(value["pitch"], 100),
+                onboarded = value["onboarded"] == true
             )
         }
         fun load(context: Context): AssistantConfig {
@@ -127,6 +138,7 @@ data class AssistantConfig(
                         (0 until array.length()).map { array.getString(it) }
                     }
                     is Boolean -> json.getBoolean(key)
+                    is Int -> json.getInt(key)
                     else -> json.getString(key)
                 }
             }
