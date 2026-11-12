@@ -41,6 +41,9 @@ object ActionHandler {
             "search_web" -> start(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(str(args["query"])))), "Đã mở kết quả tìm trên Google trong trình duyệt.")
             "save_note" -> saveNote(context, str(args["text"]))
             "list_notes" -> listNotes(context)
+            "media" -> media(context, str(args["action"]))
+            "battery" -> battery(context)
+            "delete_note" -> deleteNote(context, int(args["index"]))
             "open_settings" -> openSettings(context, str(args["section"]))
             "flashlight" -> flashlight(context, args["on"] != false)
             "volume" -> volume(context, str(args["direction"]))
@@ -119,6 +122,41 @@ object ActionHandler {
             ?: return fail("Không tìm thấy ứng dụng \"$appName\" trên máy")
         val intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName) ?: return fail("Không mở được ứng dụng")
         return start(context, intent, "Đã mở ${match.loadLabel(pm)}.")
+    }
+
+    private fun media(context: Context, action: String): Map<String, Any> {
+        val am = context.getSystemService(android.media.AudioManager::class.java)
+        val (code, msg) = when (action) {
+            "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE to "Đã tạm dừng nhạc."
+            "play" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY to "Đã phát tiếp."
+            "next" -> android.view.KeyEvent.KEYCODE_MEDIA_NEXT to "Đã chuyển bài tiếp theo."
+            "previous" -> android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS to "Đã quay lại bài trước."
+            else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE to "Đã bật hoặc tắt nhạc."
+        }
+        am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+        am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+        return ok(msg)
+    }
+
+    private fun battery(context: Context): Map<String, Any> {
+        val bm = context.getSystemService(android.os.BatteryManager::class.java)
+        val level = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val charging = bm.isCharging
+        return ok("Pin còn $level phần trăm" + if (charging) ", đang sạc." else ".", mapOf("level" to level, "charging" to charging))
+    }
+
+    private fun deleteNote(context: Context, index: Int): Map<String, Any> {
+        val items = notes(context)
+        if (index !in 0 until items.length()) return fail("Không tìm thấy ghi chú")
+        items.remove(index)
+        context.getSharedPreferences(NOTES, Context.MODE_PRIVATE).edit().putString("items", items.toString()).apply()
+        return ok("Đã xóa ghi chú.")
+    }
+
+    /** Danh sách ghi chú (mới nhất cuối) cho màn hình "Việc của tôi". */
+    fun allNotes(context: Context): List<String> {
+        val items = notes(context)
+        return (0 until items.length()).map { items.getJSONObject(it).optString("text") }
     }
 
     private fun openSettings(context: Context, section: String): Map<String, Any> {

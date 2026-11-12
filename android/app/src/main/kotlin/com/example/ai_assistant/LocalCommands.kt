@@ -33,7 +33,7 @@ object LocalCommands {
     private val AI_MARKERS = arrayOf("tai sao", "vi sao", "nhu the nao", "the nao la", "la gi", "la ai", "giai thich", "phan tich",
         "so sanh", "tom tat", "dich sang", "dich cau", "dich doan", "dich giup", "viet bai", "viet doan", "viet email", "viet thu",
         "viet loi", "soan bai", "soan email", "sang tac", "lam tho", "ke chuyen", "ke cho", "goi y", "tu van", "co nen", "lich trinh",
-        "ke hoach", "len lich hoc", "len lich lam", "sap xep lich", "lap lich", "on thi", "giai bai", "tinh giup", "bao nhieu tien",
+        "ke hoach", "len lich hoc", "len lich lam", "sap xep lich", "lap lich", "on thi", "giai bai",
         "huong dan", "cach nao", "bang cach nao", "lam sao", "lam the nao", "cach lam", "cach cai", "why", "how to", "how do", "what is", "who is", "explain", "summarize", "translate", "compare", "write an", "write a", "plan my", "schedule my")
 
     // ---------- Số / giờ / thời lượng ----------
@@ -118,6 +118,36 @@ object LocalCommands {
         return text.substring(start).trim().trimEnd('.', '!', '?')
     }
 
+    /** Bỏ các cụm chỉ thời gian khỏi câu gốc để lấy nội dung lời nhắc / việc. */
+    private fun stripTime(s: String): String = s
+        .replace(Regex("(?i)\\b(sau|trong)\\s+(\\d+|nửa)\\s*(tiếng|giờ|phút|giây)(\\s*rưỡi)?(\\s*\\d+\\s*phút)?"), " ")
+        .replace(Regex("(?i)(lúc|vào lúc|vào|khoảng)?\\s*\\d{1,2}\\s*(giờ|h|:)\\s*(\\d{1,2}|rưỡi|kém\\s*\\d+)?\\s*(phút)?"), " ")
+        .replace(Regex("(?i)\\b\\d{1,2}\\s*(am|pm)\\b"), " ")
+        .replace(Regex("(?i)(ngày mai|ngày kia|ngày mốt|hôm nay|tối nay|chiều nay|sáng nay|tuần sau|tuần tới|chủ nhật|thứ\\s*(hai|ba|tư|năm|sáu|bảy|\\d))"), " ")
+        .replace(Regex("(?i)(?<=^|\\s)(mai|sáng|trưa|chiều|tối|đêm|ngày\\s*\\d{1,2}(\\s*(tháng|/)\\s*\\d{1,2})?)(?=\\s|$|[,.])"), " ")
+        .replace(Regex("\\s+"), " ").trim()
+    private fun cleanLead(s: String): String = s
+        .replace(Regex("(?i)^((hãy|giúp|giùm|hộ|cho|tôi|mình|em|anh|chị|là|rằng|để|phải|việc|về|nhé|nha|với|:|,|-)\\s+)+"), "")
+        .replace(Regex("(?i)\\s+(nhé|nha|nhé bạn|giúp tôi|giùm tôi|với)$"), "").trim().trimEnd('.', '!', '?', ',')
+
+    /** Thời điểm nhắc từ câu nói: "sau 10 phút", "8 giờ tối", "mai 7 giờ"... */
+    private fun reminderTime(p: String): Long? {
+        val zone = java.time.ZoneId.systemDefault()
+        if (Regex("\\b(sau|trong|in)\\b").containsMatchIn(p)) parseSeconds(p)?.let { return System.currentTimeMillis() + it * 1000L }
+        val time = parseTime(p) ?: return null
+        val date = parseDate(p)
+        var at = LocalDateTime.of(date ?: LocalDate.now(), time)
+        if (date == null && at.isBefore(LocalDateTime.now())) at = at.plusDays(1)
+        return at.atZone(zone).toInstant().toEpochMilli()
+    }
+
+    private fun dayRange(p: String): Pair<LocalDate, String>? = when {
+        has(p, "ngay kia", "ngay mot") -> LocalDate.now().plusDays(2) to "ngày kia"
+        has(p, "mai", "ngay mai", "tomorrow") -> LocalDate.now().plusDays(1) to "ngày mai"
+        has(p, "hom nay", "today") -> LocalDate.now() to "hôm nay"
+        else -> null
+    }
+
     // ---------- Ý định đang chờ bổ sung ----------
     private var pending: String? = null
     private var pendingData: String = ""
@@ -144,6 +174,20 @@ object LocalCommands {
                 "call" -> phone(p)?.let { return say(act("dial_phone", mapOf("phone_number" to it))) }
                 "sms_number" -> phone(p)?.let { return say(act("compose_sms", mapOf("phone_number" to it, "message" to pendingData))) }
                 "note" -> if (text.length >= 2) return noteSave(context, text, vietnamese)
+                "reminder_time" -> reminderTime(p)?.let { return saveReminder(context, pendingData, it, vietnamese) }
+                "reminder_text" -> if (text.length >= 2) return saveReminder(context, cleanLead(text), pendingData.toLong(), vietnamese)
+                "todo" -> if (text.length >= 2) return todoAdd(context, cleanLead(text), vietnamese)
+                "call_pick", "sms_pick" -> {
+                    // Chọn theo số thứ tự ("số 2", "người thứ hai") hoặc theo tên.
+                    val options = pendingData.split("\n").map { it.split("|") }.filter { it.size >= 2 }
+                    val idx = Regex("\\b(\\d)\\b").find(p)?.groupValues?.get(1)?.toIntOrNull()
+                        ?: listOf("mot", "hai", "ba", "bon", "nam").indexOfFirst { has(p, "thu $it", "so $it", "nguoi $it") }.let { if (it >= 0) it + 1 else null }
+                    val chosen = idx?.let { options.getOrNull(it - 1) } ?: options.firstOrNull { plain(it[0]).contains(p) || p.contains(plain(it[0])) }
+                    if (chosen != null) {
+                        return if (waiting == "call_pick") say(act("dial_phone", mapOf("phone_number" to chosen[1])))
+                        else say(act("compose_sms", mapOf("phone_number" to chosen[1], "message" to chosen.getOrElse(2) { "" })))
+                    }
+                }
                 "map" -> if (text.length >= 2) return say(act("open_map", mapOf("place" to text)))
             }
         }
@@ -160,6 +204,83 @@ object LocalCommands {
             return t("Hôm nay là $thu, ngày ${n.dayOfMonth} tháng ${n.monthValue} năm ${n.year}.", "Today is ${n.dayOfWeek.name.lowercase()}, $n.")
         }
 
+        // 1b) Máy tính
+        if (!has(p, "bao thuc", "hen gio", "nhac")) Calculator.tryEvaluate(p)?.let { return t("Kết quả là $it.", "The result is $it.") }
+
+        // 1c) Pin
+        if (has(p, "pin con", "con bao nhieu pin", "phan tram pin", "muc pin", "pin bao nhieu", "pin dang", "battery level", "how much battery")) {
+            return say(act("battery", emptyMap()))
+        }
+
+        // 1d) Điều khiển nhạc đang phát
+        if (has(p, "nhac", "bai hat", "music", "song", "bai")) {
+            val action = when {
+                has(p, "bai tiep", "bai sau", "chuyen bai", "next song", "next track", "skip") -> "next"
+                has(p, "bai truoc", "quay lai bai", "previous song", "previous track") -> "previous"
+                has(p, "dung nhac", "tam dung", "ngung nhac", "tat nhac", "pause", "stop the music") -> "pause"
+                has(p, "phat tiep", "tiep tuc phat", "bat lai nhac", "resume", "continue playing") -> "play"
+                else -> null
+            }
+            if (action != null) return say(act("media", mapOf("action" to action)))
+        }
+
+        // 1e) Tóm tắt ngày: lịch + lời nhắc + việc cần làm
+        if (has(p, "co gi", "co lich gi", "lich hom nay", "lich ngay mai", "lich cua toi", "tom tat ngay", "ke hoach hom nay", "what's on", "whats on", "my day", "briefing")
+            && (dayRange(p) != null || has(p, "lich cua toi", "my day", "briefing")) && !has(p, "tin tuc", "news", "the gioi", "moi nhat")) {
+            return briefing(context, dayRange(p) ?: (LocalDate.now() to "hôm nay"), vietnamese)
+        }
+
+        // 1f) Lời nhắc
+        if (has(p, "xem nhac nho", "cac loi nhac", "danh sach nhac", "loi nhac cua toi", "nhung loi nhac", "my reminders", "list reminders")) {
+            val list = PersonalStore.reminders(context).filter { it.getLong("at") > System.currentTimeMillis() }
+            return if (list.isEmpty()) t("Bạn chưa có lời nhắc nào sắp tới.", "No upcoming reminders.")
+            else t("Bạn có ${list.size} lời nhắc: ", "You have ${list.size} reminders: ") +
+                list.take(5).joinToString("; ") { "${it.getString("text")} lúc ${PersonalStore.fmt(it.getLong("at"))}" } + "."
+        }
+        if (has(p, "huy nhac", "xoa nhac", "bo nhac", "xoa loi nhac", "huy loi nhac", "cancel reminder", "delete reminder")) {
+            val list = PersonalStore.reminders(context)
+            val all = has(p, "tat ca", "het", "all")
+            val hit = if (all) list else list.filter { r -> plain(r.getString("text")).split(' ').filter { it.length > 2 }.any { has(p, it) } }
+            if (hit.isEmpty()) return t("Mình không tìm thấy lời nhắc đó. Bạn có thể xóa trong tab Việc của tôi.", "I couldn't find that reminder; you can delete it in My tasks.")
+            hit.forEach { PersonalStore.deleteReminder(context, it.getLong("id")) }
+            return t("Đã hủy ${hit.size} lời nhắc.", "Cancelled ${hit.size} reminder(s).")
+        }
+        find(p, "nhac toi", "nhac minh", "nhac em", "nhac anh", "nhac chi", "nhac nho", "nho nhac", "dat loi nhac", "tao loi nhac", "remind me", "set a reminder")?.let { r ->
+            if (aiLike) return@let
+            val at = reminderTime(p)
+            val content = cleanLead(stripTime(text.substring(minOf(text.length, r.last + 1))))
+            if (at == null) return ask("reminder_time", t("Bạn muốn mình nhắc lúc nào? Ví dụ: 8 giờ tối, hoặc sau 15 phút.", "When should I remind you? E.g. 8 pm, or in 15 minutes."), content.ifEmpty { "Lời nhắc" })
+            if (content.length < 2) return ask("reminder_text", t("Nhắc bạn việc gì?", "What should I remind you about?"), at.toString())
+            return saveReminder(context, content, at, vietnamese)
+        }
+
+        // 1g) Việc cần làm
+        if (has(p, "danh sach viec", "viec can lam", "con viec gi", "co viec gi", "nhung viec", "cac viec", "my tasks", "to do list", "todo list", "my to do")
+            && !has(p, "them", "add")) {
+            val open = PersonalStore.todos(context).filter { !it.getBoolean("done") }
+            return if (open.isEmpty()) t("Bạn không còn việc nào cần làm.", "Nothing left on your list.")
+            else t("Bạn còn ${open.size} việc: ", "You have ${open.size} tasks: ") +
+                open.take(7).mapIndexed { i, o -> "${i + 1}. ${o.getString("text")}" }.joinToString("; ") + "."
+        }
+        find(p, "xong viec", "da xong", "lam xong", "hoan thanh", "danh dau xong", "xoa viec", "bo viec", "mark done", "completed", "finished")?.let { r ->
+            if (aiLike) return@let
+            val open = PersonalStore.todos(context).filter { !it.getBoolean("done") }
+            if (open.isEmpty()) return@let
+            val delete = has(p, "xoa viec", "bo viec")
+            val idx = Regex("\\b(?:so|viec|thu)?\\s*(\\d{1,2})\\b").find(p.substring(r.first))?.groupValues?.get(1)?.toIntOrNull()
+            val target = idx?.let { open.getOrNull(it - 1) } ?: open.firstOrNull { o ->
+                plain(o.getString("text")).split(' ').filter { it.length > 2 }.let { w -> w.isNotEmpty() && w.count { has(p, it) } * 2 >= w.size }
+            } ?: return t("Việc nào vậy bạn? Nói số thứ tự, ví dụ \"xong việc 2\".", "Which task? Say its number, e.g. \"done task 2\".")
+            PersonalStore.updateTodo(context, target.getLong("id"), done = if (delete) null else true, delete = delete)
+            return t(if (delete) "Đã xóa việc: ${target.getString("text")}." else "Tuyệt! Đã đánh dấu xong: ${target.getString("text")}.",
+                if (delete) "Deleted: ${target.getString("text")}." else "Done: ${target.getString("text")}.")
+        }
+        find(p, "them viec", "them vao danh sach", "them cong viec", "viec can lam la", "can phai lam", "nho lam", "add task", "add to my list", "add to do")?.let { r ->
+            if (aiLike) return@let
+            val content = cleanLead(text.substring(minOf(text.length, r.last + 1)).replace(Regex("(?i)^\\s*(việc|công việc|cần làm|vào danh sách( việc)?)\\s*"), ""))
+            return if (content.length >= 2) todoAdd(context, content, vietnamese) else ask("todo", t("Bạn muốn thêm việc gì?", "What task should I add?"))
+        }
+
         // 2) Tin nhắn (đặt trước ghi chú: "ghi giúp tôi tin nhắn" là soạn tin)
         find(p, "tin nhan", "nhan tin", "soan tin", "sms", "text message", "send a text", "message")?.let { r ->
             if (aiLike && !has(p, "gui", "nhan cho", "send")) return@let
@@ -167,15 +288,39 @@ object LocalCommands {
             val body = contentAfter(text, p, r.last + 1).let { b -> number?.let { n -> b.replace(Regex("\\+?" + n.toCharArray().joinToString("[ .-]?")), "").trim() } ?: b }
                 .removePrefix("cho").trim()
             if (number == null && body.isBlank()) return say(act("compose_sms", mapOf("phone_number" to "", "message" to "")))
-            if (number == null) return ask("sms_number", t("Bạn muốn gửi cho số nào? Mình chưa đọc được danh bạ. Nói \"thôi\" nếu muốn bỏ qua.", "Which number? I can't read contacts yet. Say \"cancel\" to skip."), body)
+            if (number == null) {
+                // "nhắn cho Nam là mai họp" -> tìm Nam trong danh bạ
+                val m = Regex("(?:cho|toi|den|to)\\s+(.+?)(?:\\s+(?:la|rang|noi dung|that|saying)\\b|:|$)").find(p, r.last + 1)
+                val who = m?.let { text.substring(it.groups[1]!!.range.first, it.groups[1]!!.range.last + 1).trim() }
+                val msgBody = m?.let { contentAfter(text, p, it.groups[1]!!.range.last + 1) } ?: body
+                if (!who.isNullOrBlank()) {
+                    if (!Contacts.granted(context)) return t("Để nhắn theo tên, hãy cấp quyền Danh bạ trong tab Điều khiển. Hoặc đọc số điện thoại giúp mình.", "To text by name, allow Contacts in Controls, or tell me the number.")
+                    val found = Contacts.find(context, who)
+                    if (found.size == 1) return say(act("compose_sms", mapOf("phone_number" to found[0].number, "message" to msgBody)))
+                    if (found.size > 1) return ask("sms_pick", t("Có ${found.size} người tên $who: ", "There are ${found.size} contacts named $who: ") +
+                        found.mapIndexed { i, f -> "${i + 1}. ${f.name}" }.joinToString(", ") + t(". Bạn chọn số mấy?", ". Which one?"),
+                        found.joinToString("\n") { "${it.name}|${it.number}|$msgBody" })
+                    return t("Mình không thấy \"$who\" trong danh bạ. Bạn đọc số giúp mình nhé.", "I can't find \"$who\" in contacts. Please tell me the number.").also { ask("sms_number", it, msgBody) }
+                }
+                return ask("sms_number", t("Bạn muốn gửi cho ai? Nói tên trong danh bạ hoặc số điện thoại. Nói \"thôi\" nếu muốn bỏ qua.", "Who should I text? Say a contact name or number. Say \"cancel\" to skip."), body)
+            }
             return say(act("compose_sms", mapOf("phone_number" to number, "message" to body)))
         }
 
         // 3) Gọi điện
         if (has(p, "goi dien", "goi cho", "goi so", "quay so", "call", "dial") || Regex("^goi\\s").containsMatchIn(p)) {
             if (!(aiLike && phone(p) == null)) {
-                val number = phone(p) ?: return ask("call", t("Bạn đọc số điện thoại giúp mình nhé, mình chưa đọc được danh bạ.", "Please tell me the number; I can't read contacts yet."))
-                return say(act("dial_phone", mapOf("phone_number" to number)))
+                phone(p)?.let { return say(act("dial_phone", mapOf("phone_number" to it))) }
+                val who = Regex("(?:goi dien cho|goi dien toi|goi cho|goi toi|goi|call|dial)\\s+(?:cho\\s+)?(.{2,40}?)(?:\\s+(?:nhe|nha|giup toi|di|ngay))*$").find(p)
+                    ?.let { m -> text.substring(m.groups[1]!!.range.first, m.groups[1]!!.range.last + 1).trim() }
+                if (who.isNullOrBlank() || has(plain(who), "dien")) return ask("call", t("Bạn muốn gọi cho ai? Nói tên trong danh bạ hoặc số điện thoại.", "Who should I call? Say a contact name or number."))
+                if (!Contacts.granted(context)) return t("Để gọi theo tên, hãy cấp quyền Danh bạ trong tab Điều khiển. Hoặc đọc số điện thoại giúp mình.", "To call by name, allow Contacts in Controls, or tell me the number.")
+                val found = Contacts.find(context, who)
+                if (found.size == 1) return say(act("dial_phone", mapOf("phone_number" to found[0].number))).let { t("Đang mở cuộc gọi tới ${found[0].name}. Bạn bấm gọi nhé.", "Opening a call to ${found[0].name}. Tap call.") }
+                if (found.size > 1) return ask("call_pick", t("Có ${found.size} người tên $who: ", "There are ${found.size} contacts named $who: ") +
+                    found.mapIndexed { i, f -> "${i + 1}. ${f.name}" }.joinToString(", ") + t(". Bạn chọn số mấy?", ". Which one?"),
+                    found.joinToString("\n") { "${it.name}|${it.number}" })
+                return ask("call", t("Mình không thấy \"$who\" trong danh bạ. Bạn đọc số giúp mình nhé.", "I can't find \"$who\" in contacts. Please tell me the number."))
             }
         }
 
@@ -203,7 +348,7 @@ object LocalCommands {
         }
 
         // 6) Hẹn giờ
-        if (has(p, "hen gio", "dem nguoc", "bam gio", "timer", "countdown") || Regex("nhac (toi|minh|em)? ?sau").containsMatchIn(p)) {
+        if (has(p, "hen gio", "dem nguoc", "bam gio", "timer", "countdown")) {
             val s = parseSeconds(p) ?: return ask("timer", t("Bạn muốn hẹn giờ bao lâu?", "How long should the timer be?"))
             return say(act("set_timer", mapOf("seconds" to s, "label" to "")))
         }
@@ -273,6 +418,40 @@ object LocalCommands {
             return t("Mình không tìm thấy ứng dụng \"$name\" trên máy.", "I couldn't find an app called \"$name\".")
         }
         return null // -> AI
+    }
+
+    private fun saveReminder(context: Context, content: String, at: Long, vietnamese: Boolean): String {
+        PersonalStore.ensureChannel(context)
+        PersonalStore.addReminder(context, content.replaceFirstChar { it.uppercase() }, at)
+        return if (vietnamese) "Được rồi, mình sẽ nhắc bạn \"$content\" lúc ${PersonalStore.fmt(at)}." else "Okay, I'll remind you to \"$content\" at ${PersonalStore.fmt(at)}."
+    }
+
+    private fun todoAdd(context: Context, content: String, vietnamese: Boolean): String {
+        PersonalStore.addTodo(context, content.replaceFirstChar { it.uppercase() })
+        val count = PersonalStore.todos(context).count { !it.getBoolean("done") }
+        return if (vietnamese) "Đã thêm việc: $content. Bạn đang có $count việc cần làm." else "Added: $content. You have $count open tasks."
+    }
+
+    private fun briefing(context: Context, day: Pair<LocalDate, String>, vietnamese: Boolean): String {
+        val (date, label) = day
+        val zone = java.time.ZoneId.systemDefault()
+        val start = date.atStartOfDay(zone).toInstant().toEpochMilli(); val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val parts = mutableListOf<String>()
+        @Suppress("UNCHECKED_CAST")
+        val cal = ActionHandler.run(context, "list_calendar_events", mapOf("start" to date.atStartOfDay().toString(), "end" to date.plusDays(1).atStartOfDay().toString()))
+        @Suppress("UNCHECKED_CAST") val events = (cal["events"] as? List<Map<String, Any>>).orEmpty()
+        if (cal["ok"] == false) parts += "chưa xem được Lịch vì chưa cấp quyền"
+        else if (events.isEmpty()) parts += "không có sự kiện trong Lịch"
+        else parts += "${events.size} sự kiện: " + events.take(5).joinToString(", ") { e ->
+            val time = (e["start"] as? String)?.substringAfter('T')?.take(5)?.replace(":", " giờ ") ?: ""
+            "${e["title"]}${if (e["all_day"] == true) " (cả ngày)" else " lúc $time"}"
+        }
+        val rem = PersonalStore.reminders(context).filter { it.getLong("at") in start until end && it.getLong("at") > System.currentTimeMillis() }
+        if (rem.isNotEmpty()) parts += "${rem.size} lời nhắc: " + rem.take(5).joinToString(", ") { "${it.getString("text")} lúc ${PersonalStore.fmt(it.getLong("at")).substringBefore(" hôm").substringBefore(" ngày")}" }
+        val todo = PersonalStore.todos(context).filter { !it.getBoolean("done") }
+        if (todo.isNotEmpty()) parts += "${todo.size} việc cần làm, ví dụ: " + todo.take(3).joinToString(", ") { it.getString("text") }
+        return if (vietnamese) "Lịch $label của bạn: " + parts.joinToString("; ") + "."
+        else "Your ${if (label == "hôm nay") "day" else label}: " + parts.joinToString("; ") + "."
     }
 
     private fun noteSave(context: Context, content: String, vietnamese: Boolean): String {

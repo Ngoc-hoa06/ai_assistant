@@ -20,6 +20,8 @@ class MainActivity : FlutterFragmentActivity() {
         super.configureFlutterEngine(flutterEngine)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kiki/assistant")
         AiBridge.channel = channel
+        PersonalStore.ensureChannel(applicationContext)
+        try { PersonalStore.rescheduleAll(applicationContext) } catch (_: Exception) { }
         AiBridge.debug = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         channel
             .setMethodCallHandler { call, result ->
@@ -75,6 +77,23 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(null)
                         }
                         "calendarPermission" -> requestCalendar(result)
+                        "contactsPermission" -> {
+                            if (permissionResult != null) result.error("BUSY", "Permission dialog open", null)
+                            else { permissionResult = result; requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 806) }
+                        }
+                        "personal" -> result.success(PersonalStore.snapshot(applicationContext, ActionHandler.allNotes(applicationContext)))
+                        "todoAdd" -> {
+                            val text = call.argument<String>("text")?.trim().orEmpty()
+                            require(text.isNotEmpty()) { "Empty task" }
+                            PersonalStore.addTodo(applicationContext, text); result.success(null)
+                        }
+                        "todoToggle" -> {
+                            val id = (call.argument<Number>("id") ?: 0).toLong()
+                            PersonalStore.updateTodo(applicationContext, id, done = call.argument<Boolean>("done") == true); result.success(null)
+                        }
+                        "todoDelete" -> { PersonalStore.updateTodo(applicationContext, (call.argument<Number>("id") ?: 0).toLong(), delete = true); result.success(null) }
+                        "reminderDelete" -> { PersonalStore.deleteReminder(applicationContext, (call.argument<Number>("id") ?: 0).toLong()); result.success(null) }
+                        "noteDelete" -> { result.success(ActionHandler.run(applicationContext, "delete_note", mapOf("index" to (call.argument<Number>("index") ?: -1).toInt()))) }
                         "confirmPlan" -> {
                             val outcome = ActionHandler.insertPlan(applicationContext)
                             AssistantState.addMessage("assistant", outcome["message"] as String)
@@ -146,6 +165,7 @@ class MainActivity : FlutterFragmentActivity() {
         "overlay" to Settings.canDrawOverlays(this),
         "microphone" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
         "notifications" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
+        "contacts" to (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED),
         "calendar" to (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
             checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED)
     )
@@ -165,7 +185,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 804 || requestCode == 805) {
+        if (requestCode == 804 || requestCode == 805 || requestCode == 806) {
             permissionResult?.success(permissionState())
             permissionResult = null
         }

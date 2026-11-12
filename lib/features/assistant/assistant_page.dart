@@ -32,6 +32,8 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
   bool _polling = false;
   bool _loadedConfig = false;
   bool _wakeAuto = false;
+  Map<String, dynamic> _personal = {};
+  final _todoInput = TextEditingController();
   /// Tên trợ lý do người dùng đặt (mỗi người một tên).
   String get _assistant => _name.text.trim().isEmpty ? 'KiKi' : _name.text.trim();
   String? _error;
@@ -48,7 +50,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
     WidgetsBinding.instance.addObserver(this);
     _load();
     _poll = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) { _refresh(); }
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) { _refresh(); if (_tab == 1) _loadPersonal(); }
     });
   }
   @override
@@ -57,6 +59,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
     _poll?.cancel();
     _name.dispose();
     _input.dispose();
+    _todoInput.dispose();
     _chatScroll.dispose();
     for (final c in _phrases.values) { c.dispose(); }
     // Service belongs to the user-enabled session, not to this widget.
@@ -329,6 +332,71 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
     );
   }
 
+  Future<void> _loadPersonal() async {
+    if (!_android) return;
+    try {
+      final value = await _channel.invokeMapMethod<String, dynamic>('personal');
+      if (mounted && value != null) setState(() { _personal = value; });
+    } catch (_) {}
+  }
+
+  Future<void> _personalAction(String method, [Map<String, Object?>? args]) async {
+    try { await _channel.invokeMethod(method, args); } catch (_) {}
+    await _loadPersonal();
+  }
+
+  Widget _section(String title, IconData icon, List<Widget> children, String empty) => _card([
+    Row(children: [Icon(icon, color: const Color(0xFF4263EB)), const SizedBox(width: 8),
+      Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))]),
+    const SizedBox(height: 6),
+    if (children.isEmpty) Text(empty, style: const TextStyle(color: Colors.black54)) else ...children,
+  ]);
+
+  Widget _tasks() {
+    final todos = (_personal['todos'] as List? ?? const []).whereType<Map>().toList();
+    final reminders = (_personal['reminders'] as List? ?? const []).whereType<Map>().toList();
+    final notes = (_personal['notes'] as List? ?? const []).whereType<String>().toList();
+    final open = todos.where((t) => t['done'] != true).toList();
+    final done = todos.where((t) => t['done'] == true).toList();
+    Widget todoTile(Map t) => CheckboxListTile(
+      contentPadding: EdgeInsets.zero, controlAffinity: ListTileControlAffinity.leading,
+      value: t['done'] == true,
+      onChanged: (v) => _personalAction('todoToggle', {'id': t['id'], 'done': v == true}),
+      title: Text(t['text'] as String? ?? '', style: TextStyle(decoration: t['done'] == true ? TextDecoration.lineThrough : null)),
+      secondary: IconButton(tooltip: tr('Xóa', 'Delete'), icon: const Icon(Icons.delete_outline), onPressed: () => _personalAction('todoDelete', {'id': t['id']})),
+    );
+    return RefreshIndicator(onRefresh: _loadPersonal, child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 620), child: ListView(padding: const EdgeInsets.all(16), children: [
+      Text(tr('Việc của tôi', 'My tasks'), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 4),
+      Text(tr('Lưu trên máy, không cần AI. Bạn cũng có thể nói: “Nhắc tôi 8 giờ tối uống thuốc”, “Thêm việc mua sữa”, “Tôi còn việc gì”, “Xong việc 1”, “Hôm nay tôi có gì”.',
+        'Stored on this device, no AI needed. You can also say: “Remind me at 8 pm to take medicine”, “Add task buy milk”, “What are my tasks”, “Done task 1”, “What’s my day”.'),
+        style: const TextStyle(color: Colors.black54, fontSize: 13)),
+      const SizedBox(height: 12),
+      _section(tr('Việc cần làm (${open.length})', 'To do (${open.length})'), Icons.check_circle_outline, [
+        Row(children: [
+          Expanded(child: TextField(controller: _todoInput, maxLength: 300, decoration: InputDecoration(hintText: tr('Thêm việc mới…', 'Add a task…'), counterText: '', isDense: true, border: const OutlineInputBorder()),
+            onSubmitted: (v) { if (v.trim().isNotEmpty) { _personalAction('todoAdd', {'text': v.trim()}); _todoInput.clear(); } })),
+          IconButton(tooltip: tr('Thêm', 'Add'), icon: const Icon(Icons.add_circle), onPressed: () {
+            final v = _todoInput.text.trim(); if (v.isNotEmpty) { _personalAction('todoAdd', {'text': v}); _todoInput.clear(); }
+          }),
+        ]),
+        for (final t in open) todoTile(t),
+        if (done.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(tr('Đã xong', 'Done'), style: const TextStyle(color: Colors.black54))),
+        for (final t in done.reversed.take(10)) todoTile(t),
+      ], ''),
+      _section(tr('Lời nhắc sắp tới (${reminders.length})', 'Upcoming reminders (${reminders.length})'), Icons.notifications_active_outlined, [
+        for (final r in reminders) ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.alarm),
+          title: Text(r['text'] as String? ?? ''), subtitle: Text(r['when'] as String? ?? ''),
+          trailing: IconButton(tooltip: tr('Hủy nhắc', 'Cancel'), icon: const Icon(Icons.delete_outline), onPressed: () => _personalAction('reminderDelete', {'id': r['id']}))),
+      ], tr('Chưa có lời nhắc. Thử nói: “Nhắc tôi sau 10 phút uống nước”.', 'No reminders. Try: “Remind me in 10 minutes to drink water”.')),
+      _section(tr('Ghi chú (${notes.length})', 'Notes (${notes.length})'), Icons.sticky_note_2_outlined, [
+        for (var i = notes.length - 1; i >= 0 && i >= notes.length - 30; i--) ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.notes),
+          title: Text(notes[i]),
+          trailing: IconButton(tooltip: tr('Xóa', 'Delete'), icon: const Icon(Icons.delete_outline), onPressed: () => _personalAction('noteDelete', {'index': i}))),
+      ], tr('Chưa có ghi chú. Thử nói: “Ghi lại giúp tôi mai mua dưa hấu”.', 'No notes. Try: “Note: buy watermelon tomorrow”.')),
+    ]))));
+  }
+
   Widget _chat() {
     final messages = (_state['messages'] as List? ?? []).whereType<Map>().toList();
     final speaking = _state['speaking'] == true;
@@ -370,7 +438,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
       if (_thinking) const Padding(padding: EdgeInsets.symmetric(horizontal: 24, vertical: 4), child: LinearProgressIndicator()),
       if (_listening) Padding(padding: const EdgeInsets.all(8), child: Text((_state['transcript'] as String?)?.isNotEmpty == true ? _state['transcript'] as String : tr('Đang nghe…', 'Listening…'))),
       if (speaking) TextButton.icon(onPressed: _busy ? null : () => _action('stopSpeaking'), icon: const Icon(Icons.stop_circle_outlined), label: Text(tr('Dừng đọc', 'Stop speaking'))),
-      if (!_running) TextButton(onPressed: () => setState(() { _tab = 1; }), child: Text(tr('Bật phiên trong Điều khiển để dùng giọng nói', 'Enable a session in Controls for voice'))),
+      if (!_running) TextButton(onPressed: () => setState(() { _tab = 2; }), child: Text(tr('Bật phiên trong Điều khiển để dùng giọng nói', 'Enable a session in Controls for voice'))),
       Padding(padding: const EdgeInsets.fromLTRB(12, 4, 12, 10), child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
         Expanded(child: TextField(key: const Key('chat-input'), controller: _input, minLines: 1, maxLines: 4, maxLength: 4000,
           enabled: !_busy && !_listening && !_thinking && !speaking,
@@ -390,15 +458,16 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
       TextButton.icon(onPressed: _busy || _running ? null : () => setState(() { _english = !_english; }), icon: const Icon(Icons.language), label: Text(_english ? 'Tiếng Việt' : 'English')),
     ]),
     bottomNavigationBar: NavigationBar(selectedIndex: _tab,
-      onDestinationSelected: (value) => setState(() { _tab = value; }),
+      onDestinationSelected: (value) { setState(() { _tab = value; }); if (value == 1) _loadPersonal(); },
       destinations: [
         NavigationDestination(icon: const Icon(Icons.chat_bubble_outline), label: tr('Trò chuyện', 'Chat')),
+        NavigationDestination(icon: const Icon(Icons.checklist), label: tr('Việc của tôi', 'My tasks')),
         NavigationDestination(icon: const Icon(Icons.tune), label: tr('Điều khiển', 'Controls')),
       ]),
     body: SafeArea(child: !_android
       ? const Center(child: Text('This background-service demo is for Android.'))
       : _loading ? const Center(child: CircularProgressIndicator())
-      : _tab == 0 ? _chat() : Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 620), child: ListView(padding: const EdgeInsets.all(20), children: [
+      : _tab == 0 ? _chat() : _tab == 1 ? _tasks() : Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 620), child: ListView(padding: const EdgeInsets.all(20), children: [
         Text(tr('Trợ lý ngoài ứng dụng', 'Assistant outside your app'), style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         Text(tr('Cài đặt giọng nói, nút nổi và câu lệnh. PIN tạm tắt.', 'Voice, overlay and command settings. PIN temporarily off.')),
@@ -410,6 +479,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
           _permission(tr('Hiển thị trên ứng dụng khác', 'Display over other apps'), 'overlay', 'overlaySettings'),
           _permission(tr('Micro và thông báo', 'Microphone and notifications'), 'microphone', 'permissions'),
           _permission(tr('Lịch (đọc & thêm lịch trình)', 'Calendar (read & add schedules)'), 'calendar', 'calendarPermission'),
+          _permission(tr('Danh bạ (gọi, nhắn theo tên)', 'Contacts (call/text by name)'), 'contacts', 'contactsPermission'),
           Text(tr('Thông báo: ', 'Notifications: ') + (_state['notifications'] == true ? tr('Đã cho phép', 'Allowed') : tr('Chưa cho phép', 'Not allowed'))),
           TextButton(onPressed: _busy || _running ? null : () => _action('appSettings'), child: Text(tr('Mở cài đặt ứng dụng', 'Open app settings'))),
         ]),
