@@ -41,6 +41,9 @@ object ActionHandler {
             "search_web" -> start(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(str(args["query"])))), "Đã mở kết quả tìm trên Google trong trình duyệt.")
             "save_note" -> saveNote(context, str(args["text"]))
             "list_notes" -> listNotes(context)
+            "open_settings" -> openSettings(context, str(args["section"]))
+            "flashlight" -> flashlight(context, args["on"] != false)
+            "volume" -> volume(context, str(args["direction"]))
             "list_calendar_events" -> listEvents(context, str(args["start"]), str(args["end"]))
             "propose_schedule" -> proposeSchedule(args["events"])
             else -> fail("Chức năng không tồn tại: $name")
@@ -116,6 +119,46 @@ object ActionHandler {
             ?: return fail("Không tìm thấy ứng dụng \"$appName\" trên máy")
         val intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName) ?: return fail("Không mở được ứng dụng")
         return start(context, intent, "Đã mở ${match.loadLabel(pm)}.")
+    }
+
+    private fun openSettings(context: Context, section: String): Map<String, Any> {
+        val (action, label) = when (section) {
+            "wifi" -> android.provider.Settings.ACTION_WIFI_SETTINGS to "Wi-Fi"
+            "bluetooth" -> android.provider.Settings.ACTION_BLUETOOTH_SETTINGS to "Bluetooth"
+            "display" -> android.provider.Settings.ACTION_DISPLAY_SETTINGS to "Màn hình"
+            "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY to "Pin"
+            "sound" -> android.provider.Settings.ACTION_SOUND_SETTINGS to "Âm thanh"
+            "location" -> android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS to "Vị trí"
+            "accounts" -> android.provider.Settings.ACTION_SYNC_SETTINGS to "Tài khoản"
+            "apps" -> android.provider.Settings.ACTION_APPLICATION_SETTINGS to "Ứng dụng"
+            else -> android.provider.Settings.ACTION_SETTINGS to "Cài đặt"
+        }
+        return try { start(context, Intent(action), "Đã mở cài đặt $label.") }
+        catch (_: Exception) { start(context, Intent(android.provider.Settings.ACTION_SETTINGS), "Đã mở Cài đặt.") }
+    }
+
+    private fun flashlight(context: Context, on: Boolean): Map<String, Any> {
+        val cm = context.getSystemService(android.hardware.camera2.CameraManager::class.java) ?: return fail("Máy không có đèn pin")
+        val id = cm.cameraIdList.firstOrNull {
+            cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        } ?: return fail("Máy không có đèn flash")
+        cm.setTorchMode(id, on)
+        return ok(if (on) "Đã bật đèn pin." else "Đã tắt đèn pin.")
+    }
+
+    private fun volume(context: Context, direction: String): Map<String, Any> {
+        val am = context.getSystemService(android.media.AudioManager::class.java)
+        val stream = android.media.AudioManager.STREAM_MUSIC
+        val (adj, msg) = when (direction) {
+            "up" -> android.media.AudioManager.ADJUST_RAISE to "Đã tăng âm lượng."
+            "down" -> android.media.AudioManager.ADJUST_LOWER to "Đã giảm âm lượng."
+            "mute" -> android.media.AudioManager.ADJUST_MUTE to "Đã tắt tiếng nhạc và video."
+            "unmute" -> android.media.AudioManager.ADJUST_UNMUTE to "Đã bật lại tiếng."
+            else -> return fail("Không rõ tăng hay giảm âm lượng")
+        }
+        am.adjustStreamVolume(stream, adj, android.media.AudioManager.FLAG_SHOW_UI)
+        if (direction == "up" || direction == "down") am.adjustStreamVolume(stream, adj, 0)
+        return ok(msg)
     }
 
     private fun granted(context: Context, permission: String) =
