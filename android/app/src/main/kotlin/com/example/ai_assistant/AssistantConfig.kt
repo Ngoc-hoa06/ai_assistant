@@ -15,13 +15,70 @@ data class AssistantConfig(
     val stopSearching: List<String> = listOf("Dừng tìm kiếm", "Stop searching"),
     val standby: List<String> = listOf("Tạm biệt KiKi", "Tắt KiKi"),
     val language: String = "vi-VN",
-    val english: Boolean = false
+    val english: Boolean = false,
+    /** Tự nghe câu gọi (xử lý trên máy) khi phiên đang bật và màn hình mở. */
+    val wakeAuto: Boolean = false
 ) {
     fun map(): Map<String, Any> = mapOf(
         "name" to name, "wake" to wake, "stopListening" to stopListening,
         "stopSpeaking" to stopSpeaking, "stopSearching" to stopSearching,
-        "standby" to standby, "language" to language, "english" to english
+        "standby" to standby, "language" to language, "english" to english,
+        "wakeAuto" to wakeAuto
     )
+
+    /** Câu gọi luôn bám theo tên trợ lý người dùng đặt, cộng các câu tự thêm. */
+    fun wakePhrases(): List<String> = (wake + listOf("Hey $name", "Hây $name", "$name ơi", "Ok $name", "Này $name", "Ê $name"))
+        .map { normalize(it) }.filter { it.isNotEmpty() }.distinct().sortedByDescending { it.length }
+    private fun standbyPhrases(): List<String> = standby + listOf("Tạm biệt $name", "Tắt $name", "Bye $name", "Goodbye $name")
+
+    /**
+     * Phân tích câu nói: (loại, phần còn lại).
+     * - "Hey X, mai trời thế nào" -> ("text", "mai trời thế nào")
+     * - "Hey X" -> ("wake", "")
+     * - "X ơi dừng đọc đi" -> ("stopSpeaking", "")
+     * - câu khác -> ("text", nguyên câu) để gửi cho AI.
+     */
+    fun interpret(text: String): Pair<String, String> {
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        var rest = text.trim()
+        var key = normalize(text)
+        var woke = false
+        for (phrase in wakePhrases()) {
+            if (key == phrase) return "wake" to ""
+            if (key.startsWith("$phrase ")) {
+                woke = true
+                val count = phrase.split(' ').size
+                rest = words.drop(count).joinToString(" ").trimStart(',', '.', ' ', '!', '?')
+                key = normalize(rest)
+                break
+            }
+        }
+        if (key.isEmpty()) return "wake" to ""
+        val command = key.split(' ').filterNot { it in FILLERS }.joinToString(" ")
+        if (command == "dừng" || command == "stop") return "clarify" to ""
+        fun matches(items: List<String>) = items.any {
+            val p = normalize(it)
+            p.isNotEmpty() && (command == p || (command.startsWith("$p ") && command.split(' ').size <= p.split(' ').size + 2))
+        }
+        return when {
+            matches(standbyPhrases()) -> "standby" to ""
+            matches(stopListening) -> "stopListening" to ""
+            matches(stopSpeaking) -> "stopSpeaking" to ""
+            matches(stopSearching) -> "stopSearching" to ""
+            matches(wake) && !woke -> "wake" to ""
+            else -> "text" to rest
+        }
+    }
+
+    /** Dò câu gọi trong một đoạn nghe tự động; trả về phần nói sau câu gọi, hoặc null. */
+    fun findWake(text: String): String? {
+        val key = normalize(text)
+        for (phrase in wakePhrases()) {
+            val index = " $key ".indexOf(" $phrase ")
+            if (index >= 0) return key.substring(minOf(key.length, index + phrase.length)).trim()
+        }
+        return null
+    }
     fun validate(): String? {
         if (name.isBlank() || name.length > 24) return "name"
         if (language !in listOf("vi-VN", "en-US")) return "language"
@@ -38,20 +95,9 @@ data class AssistantConfig(
         if ((stopListening + stopSpeaking + stopSearching).any { normalize(it).split(' ').size < 2 }) return "target"
         return null
     }
-    fun classify(text: String): String {
-        val key = normalize(text)
-        if (key == "dừng" || key == "stop") return "clarify"
-        fun matches(items: List<String>) = items.any { normalize(it) == key }
-        return when {
-            matches(standby) -> "standby"
-            matches(stopListening) -> "stopListening"
-            matches(stopSpeaking) -> "stopSpeaking"
-            matches(stopSearching) -> "stopSearching"
-            matches(wake) -> "wake"
-            else -> "text"
-        }
-    }
+    fun classify(text: String): String = interpret(text).first
     companion object {
+        private val FILLERS = setOf("đi", "nhé", "nha", "giùm", "giúp", "hộ", "lại", "ngay", "luôn", "ạ", "please", "now", "đã")
         // Preserve accents to avoid treating different Vietnamese words alike.
         fun normalize(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFC)
             .lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\p{S}]"), " ")
@@ -64,7 +110,8 @@ data class AssistantConfig(
                 name = (value["name"] as? String ?: "").trim(), wake = list("wake"),
                 stopListening = list("stopListening"), stopSpeaking = list("stopSpeaking"),
                 stopSearching = list("stopSearching"), standby = list("standby"),
-                language = value["language"] as? String ?: "vi-VN", english = value["english"] == true
+                language = value["language"] as? String ?: "vi-VN", english = value["english"] == true,
+                wakeAuto = value["wakeAuto"] == true
             )
         }
         fun load(context: Context): AssistantConfig {
@@ -72,6 +119,8 @@ data class AssistantConfig(
                 .getString("config", null) ?: return AssistantConfig()
             val json = JSONObject(raw)
             val values = AssistantConfig().map().mapValues { (key, default) ->
+                // Bản cũ chưa có khóa mới (ví dụ wakeAuto): dùng giá trị mặc định.
+                if (!json.has(key)) return@mapValues default
                 when (default) {
                     is List<*> -> {
                         val array = json.getJSONArray(key)

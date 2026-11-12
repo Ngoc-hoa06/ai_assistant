@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- KiKi đặt báo thức / hẹn giờ qua ứng dụng Đồng hồ (quyền thường, không hỏi người dùng) -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- KiKi: đọc lịch để tránh trùng giờ, thêm lịch trình sau khi người dùng bấm xác nhận -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <application android:label="AI Assistant" android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher" android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules" android:dataExtractionRules="@xml/data_extraction_rules">

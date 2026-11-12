@@ -31,6 +31,9 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
   bool _busy = false;
   bool _polling = false;
   bool _loadedConfig = false;
+  bool _wakeAuto = false;
+  /// Tên trợ lý do người dùng đặt (mỗi người một tên).
+  String get _assistant => _name.text.trim().isEmpty ? 'KiKi' : _name.text.trim();
   String? _error;
   Timer? _poll;
   bool get _android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -79,6 +82,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
       }
       _language = config['language'] as String;
       _english = config['english'] == true;
+      _wakeAuto = config['wakeAuto'] == true;
       _loadedConfig = true;
       await _refresh();
       final seen = await _channel.invokeMethod<bool>('guideSeen');
@@ -111,7 +115,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
   }
 
   Map<String, dynamic> _config() => {
-    'name': _name.text.trim(), 'english': _english, 'language': _language,
+    'name': _name.text.trim(), 'english': _english, 'language': _language, 'wakeAuto': _wakeAuto,
     for (final entry in _phrases.entries)
       entry.key: entry.value.text.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
   };
@@ -151,8 +155,8 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
     final accepted = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
       title: Text(tr('Bật trợ lý ngoài app', 'Enable assistant outside the app')),
       content: Text(tr(
-        'Nút nổi và thông báo cho phép bạn bấm Nghe khi đang dùng app khác. Dịch vụ giọng nói của thiết bị có thể gửi âm thanh lên máy chủ. Câu bạn nói hoặc gõ được gửi tới Gemini (Google, qua Firebase) để tạo câu trả lời, rồi đọc bằng bộ đọc Android. Ứng dụng chỉ giữ tối đa 100 tin nhắn tạm trong bộ nhớ, không lưu audio hoặc hội thoại lên ổ đĩa; chưa có PIN và nghe câu đánh thức tự động. Khi đọc, micro tắt; dùng nút Dừng đọc để ngắt. Đừng nói mật khẩu hay thông tin nhạy cảm.',
-        'The overlay and notification let you tap Listen while using other apps. Your device speech service may send audio to a server. What you say or type is sent to Gemini (Google, via Firebase) to generate a reply, which Android TTS reads aloud. The app keeps up to 100 messages temporarily in memory; it does not save audio or conversations to disk. PIN and hands-free wake detection are not connected. Microphone is off during playback; use Stop speaking to interrupt. Do not share passwords or sensitive data.',
+        'Nút nổi và thông báo cho phép bạn bấm Nghe khi đang dùng app khác. Dịch vụ giọng nói của thiết bị có thể gửi âm thanh lên máy chủ. Câu bạn nói hoặc gõ được gửi tới Gemini (Google, qua Firebase) để tạo câu trả lời, rồi đọc bằng bộ đọc Android. Ứng dụng chỉ giữ tối đa 100 tin nhắn tạm trong bộ nhớ, không lưu audio hoặc hội thoại lên ổ đĩa; chưa có PIN. Nếu bật “Tự nghe câu gọi”, micro chờ câu gọi bằng nhận dạng trên máy khi màn hình mở. Khi đọc, micro tắt; dùng nút Dừng đọc để ngắt. Đừng nói mật khẩu hay thông tin nhạy cảm.',
+        'The overlay and notification let you tap Listen while using other apps. Your device speech service may send audio to a server. What you say or type is sent to Gemini (Google, via Firebase) to generate a reply, which Android TTS reads aloud. The app keeps up to 100 messages temporarily in memory; it does not save audio or conversations to disk. PIN is not connected. With “Listen for wake phrase” on, the mic waits for it using on-device recognition while the screen is unlocked. Microphone is off during playback; use Stop speaking to interrupt. Do not share passwords or sensitive data.',
       )),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('Hủy', 'Cancel'))),
@@ -168,7 +172,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
 
   String _status() {
     if (_state['speaking'] == true) return tr('Đang đọc · Micro tắt', 'Speaking · Microphone off');
-    if (_thinking) return tr('KiKi đang suy nghĩ…', 'KiKi is thinking…');
+    if (_thinking) return tr('$_assistant đang suy nghĩ…', '$_assistant is thinking…');
     final value = _state['message'];
     if (value == 'startFailed') return tr('Không bật được dịch vụ. Kiểm tra quyền và log Run.', 'Service failed to start. Check permissions and Run logs.');
     if (!_running) return tr('Phiên giọng nói đang tắt · Vẫn trò chuyện bằng chữ với AI được', 'Voice session off · You can still chat with the AI by typing');
@@ -186,7 +190,12 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
       'language' => tr('Dịch vụ chưa hỗ trợ ngôn ngữ đã chọn.', 'Selected language unavailable.'),
       'recognition' => tr('Lỗi nhận giọng nói, hãy thử lại.', 'Speech recognition error; retry.'),
       'screenLocked' => tr('Đã dừng nghe khi khóa màn hình.', 'Listening stopped when screen locked.'),
-      _ => tr('Nút nổi đang bật · Micro tắt · Bấm Nghe để gọi', 'Overlay enabled · Microphone off · Tap Listen'),
+      'wakeHeard' => tr('Đã nghe câu gọi.', 'Wake phrase heard.'),
+      _ => _state['wake'] == 'waiting'
+          ? tr('Đang chờ câu gọi “Hey $_assistant” · hoặc bấm Nghe', 'Waiting for “Hey $_assistant” · or tap Listen')
+          : _state['wake'] == 'unavailable'
+              ? tr('Máy chưa có nhận dạng giọng nói trên thiết bị nên chưa tự nghe câu gọi được. Bấm Nghe để nói.', 'On-device speech recognition unavailable, so hands-free wake is off. Tap Listen.')
+              : tr('Nút nổi đang bật · Micro tắt · Bấm Nghe để gọi', 'Overlay enabled · Microphone off · Tap Listen'),
     };
   }
 
@@ -258,10 +267,10 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
       tr('4. Bạn kiểm soát dữ liệu', '4. You control your data'),
     ];
     final descriptions = [
-      tr('KiKi hỗ trợ soạn và sửa văn bản, dịch thuật, giải đáp câu hỏi bằng AI Gemini. Hiện dùng được: trò chuyện bằng chữ, nhận giọng nói, đọc câu trả lời và nút nổi. Gmail, trang sinh viên, đặt lịch và thao tác app khác chưa kết nối.', 'KiKi helps with writing, translation and questions using Gemini AI. Available now: typed chat, speech recognition, spoken replies and overlay controls. Gmail, student portals, scheduling and actions in other apps are not connected.'),
+      tr('$_assistant hỗ trợ soạn và sửa văn bản, dịch thuật, giải đáp câu hỏi bằng AI Gemini. Hiện dùng được: trò chuyện bằng chữ, nhận giọng nói, đọc câu trả lời và nút nổi. Gmail, trang sinh viên, đặt lịch và thao tác app khác chưa kết nối.', '$_assistant helps with writing, translation and questions using Gemini AI. Available now: typed chat, speech recognition, spoken replies and overlay controls. Gmail, student portals, scheduling and actions in other apps are not connected.'),
       tr('Nhập nội dung ở tab Trò chuyện rồi bấm Gửi. Nhập chữ không cần quyền micro. Khi phiên trợ lý tắt, AI trả lời bằng chữ; khi bật phiên, câu trả lời còn được đọc thành tiếng.', 'Type in Chat and tap Send. Typing does not require microphone access. With the session off, the AI replies in text; with it on, replies are also spoken.'),
-      tr('Mở tab Điều khiển, cấp quyền và bật phiên trợ lý. Sau đó bấm micro ở tab Trò chuyện hoặc nút Nghe trên bảng nổi. Khi KiKi đọc, micro tắt; bấm Dừng đọc trước khi nói tiếp.', 'In Controls, grant permissions and enable a session. Then tap the Chat microphone or Listen on the overlay. While KiKi speaks, the microphone is off. Tap Stop speaking before your next request.'),
-      tr('Nút nổi dùng khi chuyển sang app khác. Bản này chưa tự nghe câu gọi khi chờ. “Dừng nghe”, “Dừng đọc” chỉ dừng tác vụ; “Kết thúc phiên nói” về chờ. “Tắt hoàn toàn” tắt micro và nút nổi. Sửa câu lệnh trong Điều khiển khi phiên đã tắt.', 'Use the overlay while in another app. Automatic wake phrases are not active yet. Stop listening / Stop speaking stop a task; End conversation returns to standby. Full shutdown removes the microphone service and overlay. Edit phrases in Controls while the session is off.'),
+      tr('Mở tab Điều khiển, cấp quyền và bật phiên trợ lý. Sau đó bấm micro ở tab Trò chuyện hoặc nút Nghe trên bảng nổi. Khi $_assistant đọc, micro tắt; bấm Dừng đọc trước khi nói tiếp.', 'In Controls, grant permissions and enable a session. Then tap the Chat microphone or Listen on the overlay. While $_assistant speaks, the microphone is off. Tap Stop speaking before your next request.'),
+      tr('Nút nổi dùng khi chuyển sang app khác. Bật “Tự nghe câu gọi” trong Điều khiển để gọi “Hey $_assistant” mà không cần bấm. “Dừng nghe”, “Dừng đọc” chỉ dừng tác vụ; “Kết thúc phiên nói” về chờ. “Tắt hoàn toàn” tắt micro và nút nổi. Sửa câu lệnh trong Điều khiển khi phiên đã tắt.', 'Use the overlay while in another app. Turn on “Listen for wake phrase” in Controls to say “Hey $_assistant” hands-free. Stop listening / Stop speaking stop a task; End conversation returns to standby. Full shutdown removes the microphone service and overlay. Edit phrases in Controls while the session is off.'),
       tr('Tin nhắn được gửi tới Gemini (Google, qua Firebase) để tạo câu trả lời. Ứng dụng chỉ giữ tối đa 100 tin nhắn tạm trong bộ nhớ, không tự lưu lịch sử lên máy chủ. Tin nhắn mất khi tiến trình app bị đóng; tắt dịch vụ hoặc khóa màn hình khi dịch vụ bật cũng xóa phiên. Nhà cung cấp nhận giọng nói có thể xử lý âm thanh qua mạng. Bấm ? bất cứ lúc nào để xem lại.', 'Messages are sent to Gemini (Google, via Firebase) to generate replies. Up to 100 messages stay temporarily in memory; the app keeps no server history. Messages disappear when the app process ends; shutting down the service or locking the screen with it active also clears the session. The speech provider may process audio online. Tap ? anytime to revisit this guide.'),
     ];
     try {
@@ -288,12 +297,44 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
     } finally { _guideOpen = false; }
   }
 
+  String _when(String iso) {
+    final t = DateTime.tryParse(iso);
+    if (t == null) return iso;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(t.hour)}:${two(t.minute)} ${two(t.day)}/${two(t.month)}';
+  }
+
+  Widget _planCard() {
+    final plan = _state['plan'];
+    if (plan is! Map) return const SizedBox.shrink();
+    final events = (plan['events'] as List? ?? const []).whereType<Map>().toList();
+    if (events.isEmpty) return const SizedBox.shrink();
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      color: const Color(0xFFEFF3FF),
+      elevation: 0,
+      child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text(tr('Lịch trình đề xuất (${events.length} buổi) · chưa lưu', 'Proposed schedule (${events.length}) · not saved'), style: const TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 6),
+        ConstrainedBox(constraints: const BoxConstraints(maxHeight: 180), child: ListView(shrinkWrap: true, children: [
+          for (final e in events) Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text(
+            '• ${_when(e['start'] as String? ?? '')}–${_when(e['end'] as String? ?? '').split(' ').first}  ${e['title'] ?? ''}',
+            style: const TextStyle(fontSize: 13))),
+        ])),
+        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+          TextButton(onPressed: _busy ? null : () => _action('discardPlan'), child: Text(tr('Bỏ', 'Discard'))),
+          FilledButton.icon(onPressed: _busy ? null : () => _action('confirmPlan'), icon: const Icon(Icons.event_available), label: Text(tr('Thêm vào Lịch', 'Add to calendar'))),
+        ]),
+      ])),
+    );
+  }
+
   Widget _chat() {
     final messages = (_state['messages'] as List? ?? []).whereType<Map>().toList();
     final speaking = _state['speaking'] == true;
     return Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 720), child: Column(children: [
       Padding(padding: const EdgeInsets.fromLTRB(16, 10, 8, 0), child: Row(children: [
-        Expanded(child: Text(tr('Trò chuyện với ', 'Chat with ') + (_name.text.isEmpty ? 'KiKi' : _name.text), style: Theme.of(context).textTheme.titleLarge)),
+        Expanded(child: Text(tr('Trò chuyện với ', 'Chat with ') + _assistant, style: Theme.of(context).textTheme.titleLarge)),
         IconButton(tooltip: tr('Xóa trò chuyện', 'Clear chat'), onPressed: _busy || messages.isEmpty ? null : _clearChat, icon: const Icon(Icons.delete_outline)),
       ])),
       Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6), child: Text(
@@ -304,7 +345,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
       if (['missingVoice', 'unavailable', 'error', 'timeout'].contains(_state['voiceStatus'])) Padding(
         padding: const EdgeInsets.all(8), child: Text(tr('Chưa phát được tiếng. Kiểm tra giọng đọc ngoại tuyến trong cài đặt Android.', 'Speech unavailable. Check offline voices in Android settings.'), style: const TextStyle(color: Colors.red))),
       Expanded(child: messages.isEmpty ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(
-        tr('Bạn muốn KiKi giúp gì?\nThử: “Đặt báo thức 6 giờ sáng”, “Hẹn giờ 10 phút”, “Mở YouTube”, “Thêm lịch họp 3 giờ chiều mai”, “Ghi chú mua sữa”.\nKiKi trả lời bằng AI Gemini. Đừng gửi mật khẩu hay thông tin nhạy cảm.', 'How can KiKi help?\nTry: “Set an alarm for 6 am”, “Timer 10 minutes”, “Open YouTube”, “Add a meeting tomorrow at 3 pm”, “Note: buy milk”.\nKiKi answers with Gemini AI. Do not send passwords or sensitive data.'), textAlign: TextAlign.center)))
+        tr('Bạn muốn $_assistant giúp gì?\nThử: “Đặt báo thức 6 giờ sáng”, “Hẹn giờ 10 phút”, “Mở YouTube”, “Thêm lịch họp 3 giờ chiều mai”, “Ghi chú mua sữa”.\n$_assistant trả lời bằng AI Gemini. Đừng gửi mật khẩu hay thông tin nhạy cảm.', 'How can $_assistant help?\nTry: “Set an alarm for 6 am”, “Timer 10 minutes”, “Open YouTube”, “Add a meeting tomorrow at 3 pm”, “Note: buy milk”.\n$_assistant answers with Gemini AI. Do not send passwords or sensitive data.'), textAlign: TextAlign.center)))
         : ListView.builder(controller: _chatScroll, padding: const EdgeInsets.all(16), itemCount: messages.length,
           itemBuilder: (context, index) {
             final item = messages[index];
@@ -313,7 +354,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
               constraints: const BoxConstraints(maxWidth: 480), margin: const EdgeInsets.only(bottom: 12), padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(color: user ? const Color(0xFFE5E8FF) : Colors.white, borderRadius: BorderRadius.circular(18)),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(user ? tr('Bạn', 'You') : (_name.text.isEmpty ? 'KiKi' : _name.text), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                Text(user ? tr('Bạn', 'You') : _assistant, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                 const SizedBox(height: 6), SelectableText(item['text'] as String? ?? ''),
                 if (!user && ((item['sources'] as List?)?.isNotEmpty == true || (item['searchHtml'] as String?)?.isNotEmpty == true))
                   GroundingView(
@@ -325,6 +366,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
               ]),
             ));
           })),
+      _planCard(),
       if (_thinking) const Padding(padding: EdgeInsets.symmetric(horizontal: 24, vertical: 4), child: LinearProgressIndicator()),
       if (_listening) Padding(padding: const EdgeInsets.all(8), child: Text((_state['transcript'] as String?)?.isNotEmpty == true ? _state['transcript'] as String : tr('Đang nghe…', 'Listening…'))),
       if (speaking) TextButton.icon(onPressed: _busy ? null : () => _action('stopSpeaking'), icon: const Icon(Icons.stop_circle_outlined), label: Text(tr('Dừng đọc', 'Stop speaking'))),
@@ -367,6 +409,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
           Text(tr('Quyền cần dùng', 'Required permissions'), style: const TextStyle(fontWeight: FontWeight.bold)),
           _permission(tr('Hiển thị trên ứng dụng khác', 'Display over other apps'), 'overlay', 'overlaySettings'),
           _permission(tr('Micro và thông báo', 'Microphone and notifications'), 'microphone', 'permissions'),
+          _permission(tr('Lịch (đọc & thêm lịch trình)', 'Calendar (read & add schedules)'), 'calendar', 'calendarPermission'),
           Text(tr('Thông báo: ', 'Notifications: ') + (_state['notifications'] == true ? tr('Đã cho phép', 'Allowed') : tr('Chưa cho phép', 'Not allowed'))),
           TextButton(onPressed: _busy || _running ? null : () => _action('appSettings'), child: Text(tr('Mở cài đặt ứng dụng', 'Open app settings'))),
         ]),
@@ -384,7 +427,13 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
             TextButton(onPressed: _busy ? null : () => _action('shutdown'), child: Text(tr('Tắt hoàn toàn micro và nút nổi', 'Shut down microphone and overlay'))),
           ],
           const SizedBox(height: 10),
-          Text(tr('Khi đang chờ, bản này chưa nghe “Hey KiKi” tự động. Chạm nút nổi rồi bấm Nghe.', 'This version does not listen for “Hey KiKi” in standby. Tap the overlay, then Listen.')),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _wakeAuto,
+            onChanged: _running || _busy ? null : (v) => setState(() { _wakeAuto = v; }),
+            title: Text(tr('Tự nghe câu gọi “Hey $_assistant”', 'Listen for “Hey $_assistant”')),
+            subtitle: Text(tr('Khi phiên đang bật và màn hình mở, micro chờ câu gọi. Chỉ nhận dạng trên máy, không gửi âm thanh lên mạng khi chờ; có thể tốn pin hơn. Tắt phiên để đổi.', 'While the session is on and the screen is unlocked, the mic waits for the wake phrase. On-device only while waiting; uses more battery. Turn the session off to change.')),
+          ),
         ]),
         _card([
           if ((_state['reply'] as String?)?.isNotEmpty == true) Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(_state['reply'] as String)),

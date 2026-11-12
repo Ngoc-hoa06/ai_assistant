@@ -65,6 +65,17 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                             result.success(null)
                         }
+                        "calendarPermission" -> requestCalendar(result)
+                        "confirmPlan" -> {
+                            val outcome = ActionHandler.insertPlan(applicationContext)
+                            AssistantState.addMessage("assistant", outcome["message"] as String)
+                            result.success(outcome)
+                        }
+                        "discardPlan" -> {
+                            AssistantState.plan = null
+                            AssistantState.addMessage("assistant", "Đã bỏ lịch trình đề xuất.")
+                            result.success(null)
+                        }
                         "runAction" -> {
                             val name = call.argument<String>("name").orEmpty()
                             val args = call.argument<Map<*, *>>("args") ?: emptyMap<String, Any>()
@@ -125,8 +136,15 @@ class MainActivity : FlutterFragmentActivity() {
     private fun permissionState(): Map<String, Boolean> = mapOf(
         "overlay" to Settings.canDrawOverlays(this),
         "microphone" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
-        "notifications" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        "notifications" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
+        "calendar" to (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED)
     )
+    private fun requestCalendar(result: MethodChannel.Result) {
+        if (permissionResult != null) { result.error("BUSY", "Permission dialog open", null); return }
+        permissionResult = result
+        requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR), 805)
+    }
     private fun requestNeededPermissions(result: MethodChannel.Result) {
         if (permissionResult != null) { result.error("BUSY", "Permission dialog open", null); return }
         val needed = mutableListOf<String>()
@@ -138,7 +156,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 804) {
+        if (requestCode == 804 || requestCode == 805) {
             permissionResult?.success(permissionState())
             permissionResult = null
         }

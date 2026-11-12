@@ -1,5 +1,8 @@
 package com.example.ai_assistant
 
+import android.Manifest
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,7 +12,9 @@ import android.provider.CalendarContract
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
+import java.time.Instant
 import java.time.LocalDateTime
+import java.util.TimeZone
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -36,6 +41,8 @@ object ActionHandler {
             "search_web" -> start(context, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(str(args["query"])))), "Đã mở kết quả tìm trên Google trong trình duyệt.")
             "save_note" -> saveNote(context, str(args["text"]))
             "list_notes" -> listNotes(context)
+            "list_calendar_events" -> listEvents(context, str(args["start"]), str(args["end"]))
+            "propose_schedule" -> proposeSchedule(args["events"])
             else -> fail("Chức năng không tồn tại: $name")
         }
     } catch (e: Exception) {
@@ -109,6 +116,97 @@ object ActionHandler {
             ?: return fail("Không tìm thấy ứng dụng \"$appName\" trên máy")
         val intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName) ?: return fail("Không mở được ứng dụng")
         return start(context, intent, "Đã mở ${match.loadLabel(pm)}.")
+    }
+
+    private fun granted(context: Context, permission: String) =
+        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun local(ms: Long): String =
+        LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), ZoneId.systemDefault()).withNano(0).withSecond(0).toString()
+
+    private fun listEvents(context: Context, start: String, end: String): Map<String, Any> {
+        if (!granted(context, Manifest.permission.READ_CALENDAR))
+            return fail("Chưa có quyền đọc Lịch. Hãy vào tab Điều khiển, mục Quyền, bấm Cấp quyền cho Lịch.")
+        val begin = millis(start) ?: return fail("Thời gian bắt đầu phải có dạng YYYY-MM-DDTHH:MM:SS")
+        val finish = millis(end) ?: (begin + 24L * 60 * 60 * 1000)
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().also {
+            ContentUris.appendId(it, begin); ContentUris.appendId(it, finish)
+        }.build()
+        val projection = arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END, CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.ALL_DAY)
+        val events = mutableListOf<Map<String, Any>>()
+        context.contentResolver.query(uri, projection, null, null, "${CalendarContract.Instances.BEGIN} ASC")?.use { c ->
+            while (c.moveToNext() && events.size < 50) {
+                events += mapOf("title" to (c.getString(0) ?: "(không tên)"), "start" to local(c.getLong(1)),
+                    "end" to local(c.getLong(2)), "location" to (c.getString(3) ?: ""), "all_day" to (c.getInt(4) == 1))
+            }
+        }
+        return ok(if (events.isEmpty()) "Không có sự kiện nào trong khoảng này." else "Có ${events.size} sự kiện.", mapOf("events" to events))
+    }
+
+    private var planSequence = 0L
+
+    /** Chỉ hiển thị bản xem trước; KHÔNG ghi vào Lịch cho tới khi người dùng bấm xác nhận. */
+    private fun proposeSchedule(raw: Any?): Map<String, Any> {
+        val items = (raw as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }
+        if (items.isEmpty()) return fail("Danh sách sự kiện trống")
+        val events = items.take(30).mapNotNull { e ->
+            val title = str(e["title"]).ifEmpty { return@mapNotNull null }
+            val begin = millis(str(e["start"])) ?: return@mapNotNull null
+            val finish = millis(str(e["end"]))?.takeIf { it > begin } ?: (begin + 60L * 60 * 1000)
+            mapOf("title" to title.take(200), "start" to local(begin), "end" to local(finish),
+                "description" to str(e["description"]).take(500))
+        }
+        if (events.isEmpty()) return fail("Không có sự kiện hợp lệ (cần tên và giờ bắt đầu dạng YYYY-MM-DDTHH:MM:SS)")
+        AssistantState.plan = mapOf("id" to ++planSequence, "events" to events)
+        return ok("Đã hiển thị bản xem trước ${events.size} sự kiện trên màn hình. Lịch CHƯA được lưu: người dùng cần xem và bấm \"Thêm vào Lịch\".")
+    }
+
+    /** Gọi khi người dùng bấm "Thêm vào Lịch". */
+    fun insertPlan(context: Context): Map<String, Any> {
+        val plan = AssistantState.plan ?: return fail("Không có lịch trình nào đang chờ")
+        if (!granted(context, Manifest.permission.WRITE_CALENDAR))
+            return fail("Chưa có quyền ghi Lịch. Hãy cấp quyền Lịch trong tab Điều khiển.")
+        val calendarId = writableCalendar(context) ?: return fail("Máy chưa có tài khoản Lịch có thể ghi. Hãy đăng nhập tài khoản Google trên máy rồi thử lại.")
+        val resolver = context.contentResolver
+        var added = 0
+        for (e in (plan["events"] as? List<*>).orEmpty()) {
+            val m = e as? Map<*, *> ?: continue
+            val begin = millis(str(m["start"])) ?: continue
+            val finish = millis(str(m["end"])) ?: (begin + 60L * 60 * 1000)
+            val values = ContentValues().apply {
+                put(CalendarContract.Events.CALENDAR_ID, calendarId)
+                put(CalendarContract.Events.TITLE, str(m["title"]))
+                put(CalendarContract.Events.DESCRIPTION, str(m["description"]))
+                put(CalendarContract.Events.DTSTART, begin)
+                put(CalendarContract.Events.DTEND, finish)
+                put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
+                put(CalendarContract.Events.HAS_ALARM, 1)
+            }
+            val uri = resolver.insert(CalendarContract.Events.CONTENT_URI, values) ?: continue
+            resolver.insert(CalendarContract.Reminders.CONTENT_URI, ContentValues().apply {
+                put(CalendarContract.Reminders.EVENT_ID, ContentUris.parseId(uri))
+                put(CalendarContract.Reminders.MINUTES, 10)
+                put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+            })
+            added++
+        }
+        AssistantState.plan = null
+        return if (added > 0) ok("Đã thêm $added sự kiện vào Lịch, mỗi sự kiện có nhắc trước 10 phút.", mapOf("added" to added))
+        else fail("Chưa thêm được sự kiện nào vào Lịch.")
+    }
+
+    private fun writableCalendar(context: Context): Long? {
+        val projection = arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.IS_PRIMARY)
+        val selection = "${CalendarContract.Calendars.VISIBLE} = 1 AND ${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ${CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR}"
+        var fallback: Long? = null
+        context.contentResolver.query(CalendarContract.Calendars.CONTENT_URI, projection, selection, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                if (c.getInt(1) == 1) return c.getLong(0)
+                if (fallback == null) fallback = c.getLong(0)
+            }
+        }
+        return fallback
     }
 
     private fun notes(context: Context): JSONArray =

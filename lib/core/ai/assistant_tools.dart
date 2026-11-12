@@ -76,6 +76,29 @@ final List<FunctionDeclaration> assistantFunctions = [
     parameters: {'text': Schema.string(description: 'Nội dung ghi chú')},
   ),
   FunctionDeclaration(
+    'list_calendar_events',
+    'Đọc các sự kiện trong Lịch của người dùng trong một khoảng thời gian (để trả lời "hôm nay có gì", "thứ 6 rảnh giờ nào", hoặc tránh trùng khi lên lịch).',
+    parameters: {
+      'start': Schema.string(description: 'Bắt đầu, dạng YYYY-MM-DDTHH:MM:SS'),
+      'end': Schema.string(description: 'Kết thúc, dạng YYYY-MM-DDTHH:MM:SS'),
+    },
+  ),
+  FunctionDeclaration(
+    'propose_schedule',
+    'Hiển thị BẢN XEM TRƯỚC một lịch trình gồm nhiều buổi (học, làm việc, ôn thi...). Chưa lưu vào Lịch; người dùng tự bấm "Thêm vào Lịch".',
+    parameters: {
+      'events': Schema.array(
+        description: 'Danh sách buổi, tối đa 30',
+        items: Schema.object(properties: {
+          'title': Schema.string(description: 'Tên buổi, ví dụ "Ôn Toán chương 3"'),
+          'start': Schema.string(description: 'Bắt đầu, dạng YYYY-MM-DDTHH:MM:SS'),
+          'end': Schema.string(description: 'Kết thúc, dạng YYYY-MM-DDTHH:MM:SS'),
+          'description': Schema.string(description: 'Mục tiêu / ghi chú ngắn, có thể rỗng'),
+        }),
+      ),
+    },
+  ),
+  FunctionDeclaration(
     'list_notes',
     'Đọc các ghi chú đã lưu gần nhất.',
     parameters: {},
@@ -87,10 +110,18 @@ const String toolInstructionVi =
     'Khi người dùng yêu cầu một việc có chức năng phù hợp, hãy gọi chức năng đó thay vì chỉ hướng dẫn. '
     'Thiếu thông tin bắt buộc (ví dụ số điện thoại, giờ) thì hỏi lại ngắn gọn, không tự đoán. '
     'Không có danh bạ: nếu người dùng nói tên người, hãy hỏi số điện thoại. '
-    'Sau khi thực hiện, báo kết quả ngắn gọn; với gọi điện, nhắn tin, thêm lịch hãy nhắc người dùng tự bấm xác nhận.';
+    'Sau khi thực hiện, báo kết quả ngắn gọn; với gọi điện, nhắn tin, thêm lịch hãy nhắc người dùng tự bấm xác nhận. '
+    'Khi được nhờ lên lịch trình học hoặc làm việc: gọi get_current_time, rồi list_calendar_events cho khoảng thời gian đó '
+    'để tránh trùng; nếu thiếu thông tin quan trọng (hạn chót, giờ rảnh) thì hỏi lại; sau đó gọi propose_schedule với các buổi cụ thể '
+    '(có giờ nghỉ, không xếp quá khuya). Không được nói là đã lưu: người dùng sẽ xem trước và tự bấm "Thêm vào Lịch". '
+    'Một sự kiện đơn lẻ thì dùng create_calendar_event.';
 
 const String toolInstructionEn =
     ' You can perform phone actions with the provided functions. When the user asks for something a '
     'function can do, call it instead of just explaining. If required info is missing (phone number, time), '
     'ask briefly; never guess. There is no contacts access: if the user names a person, ask for the number. '
-    'After acting, report briefly; for calls, messages and calendar events remind the user to confirm themselves.';
+    'After acting, report briefly; for calls, messages and calendar events remind the user to confirm themselves. '
+    'To plan a study/work schedule: call get_current_time, then list_calendar_events for the period to avoid clashes, '
+    'ask for missing info (deadlines, free hours) if needed, then call propose_schedule with concrete sessions '
+    '(with breaks, not too late at night). Never claim it was saved: the user reviews it and taps "Add to calendar". '
+    'For a single event use create_calendar_event.';

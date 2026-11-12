@@ -51,10 +51,22 @@ class AssistantService : Service() {
     private var timeout: Runnable? = null
     private var receiverRegistered = false
     private var destroyed = false
+    // --- Tự nghe câu gọi (chỉ nhận dạng TRÊN MÁY, không gửi âm thanh lên mạng) ---
+    private var wakeRecognizer: SpeechRecognizer? = null
+    private var wakeFailures = 0
+    private var wakeNotBefore = 0L
+    private val wakeSupervisor = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            try { maybeStartWake() } catch (_: Exception) { stopWake() }
+            handler.postDelayed(this, 2000)
+        }
+    }
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                 AiBridge.reset()
+                stopWake()
                 AssistantState.clearMessages()
                 stopSpeaking()
                 cancelRecognition()
@@ -101,6 +113,7 @@ class AssistantService : Service() {
                     render()
                 }
                 createOverlay()
+                handler.postDelayed(wakeSupervisor, 1500)
                 if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
                 else registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
                 receiverRegistered = true
@@ -155,13 +168,14 @@ class AssistantService : Service() {
     private fun statusText(): String = when (AssistantState.message) {
         "listening" -> t("Đang nghe…", "Listening…")
         "processing" -> t("Đang nhận kết quả…", "Finalizing…")
-        "ready", "standby" -> t("Micro tắt. Bấm Nghe để gọi.", "Microphone off. Tap Listen.")
+        "ready", "standby" -> if (AssistantState.wake == "waiting") t("Đang chờ câu gọi “Hey ${config.name}”…", "Waiting for “Hey ${config.name}”…") else t("Micro tắt. Bấm Nghe để gọi.", "Microphone off. Tap Listen.")
         "stopped" -> t("Đã dừng nghe.", "Listening stopped.")
         "wake" -> t("Đã nhận câu gọi. Bấm Nghe để nói yêu cầu.", "Call phrase recognized. Tap Listen for your request.")
         "clarify" -> t("Bạn muốn dừng tác vụ nào? Ví dụ: Dừng nghe.", "Which task should stop? For example: Stop listening.")
         "noTask" -> t("Tác vụ đó chưa chạy trong bản demo.", "That task is not running in this demo.")
         "result" -> t("Đã trả lời.", "Answered.")
         "thinking" -> t("Đang hỏi AI…", "Asking the AI…")
+        "wakeHeard" -> t("Đã nghe câu gọi.", "Wake phrase heard.")
         "noSpeech" -> t("Chưa nghe rõ. Hãy bấm Nghe và thử lại.", "No clear speech. Tap Listen to retry.")
         "network" -> t("Lỗi mạng của dịch vụ giọng nói.", "Speech service network error.")
         "permission" -> t("Thiếu quyền micro. Mở cài đặt ứng dụng.", "Microphone permission missing. Open app settings.")
@@ -225,7 +239,7 @@ class AssistantService : Service() {
         content.addView(button(t("Dừng đọc", "Stop speaking")) { stopSpeaking() })
         content.addView(button(t("Kết thúc phiên nói → Chờ", "End conversation → Standby")) { standby() })
         content.addView(button(t("Tắt micro và nút nổi", "Shut down microphone & overlay")) { stopSelf() })
-        val note = TextView(this).apply { text = t("AI: Gemini qua Firebase. Chưa nghe câu đánh thức tự động.", "AI: Gemini via Firebase. Hands-free wake word not connected."); textSize = 11f; setTextColor(Color.DKGRAY) }
+        val note = TextView(this).apply { text = if (config.wakeAuto) t("AI: Gemini qua Firebase. Nói “Hey ${config.name}” để gọi (nhận dạng trên máy).", "AI: Gemini via Firebase. Say “Hey ${config.name}” (on-device).") else t("AI: Gemini qua Firebase. Bấm Nghe để nói.", "AI: Gemini via Firebase. Tap Listen to talk."); textSize = 11f; setTextColor(Color.DKGRAY) }
         content.addView(note)
         root.addView(content)
         val layout = WindowManager.LayoutParams(
@@ -287,7 +301,13 @@ class AssistantService : Service() {
     }
 
     private fun listen() {
-        if (destroyed || !AssistantState.running || AssistantState.speaking || AssistantState.listening || AssistantState.message == "processing" || AssistantState.message == "thinking") return
+        if (destroyed || !AssistantState.running || AssistantState.listening) return
+        // Cho phép ngắt lời: bấm Nghe khi đang đọc / đang chờ AI / đang kẹt xử lý.
+        if (AssistantState.speaking) stopSpeaking()
+        if (AssistantState.message == "thinking" || AssistantState.message == "processing") {
+            AiBridge.cancel(); AssistantState.message = "ready"
+        }
+        stopWake()
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
             AssistantState.message = "screenLocked"; render(); return
         }
@@ -308,7 +328,19 @@ class AssistantService : Service() {
                 override fun onBeginningOfSpeech() { }
                 override fun onRmsChanged(rmsdB: Float) { }
                 override fun onBufferReceived(buffer: ByteArray?) { /* Never store audio. */ }
-                override fun onEndOfSpeech() { if (valid()) { AssistantState.listening = false; AssistantState.message = "processing"; render() } }
+                override fun onEndOfSpeech() {
+                    if (!valid()) return
+                    AssistantState.listening = false; AssistantState.message = "processing"; render()
+                    // Một số máy không trả kết quả cuối: sau 6 giây dùng phần đã nghe được.
+                    timeout?.let { handler.removeCallbacks(it) }
+                    timeout = Runnable {
+                        if (valid() && AssistantState.message == "processing") {
+                            val partial = AssistantState.transcript
+                            cancelRecognition()
+                            if (partial.isNotBlank()) acceptWords(partial) else { AssistantState.message = "noSpeech"; render() }
+                        }
+                    }.also { handler.postDelayed(it, 6000) }
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) { }
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (valid()) {
@@ -318,13 +350,19 @@ class AssistantService : Service() {
                 }
                 override fun onResults(results: Bundle?) {
                     if (!valid()) return
-                    val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                    val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: AssistantState.transcript
                     cancelRecognition()
                     acceptWords(words)
                 }
                 override fun onError(error: Int) {
                     if (!valid()) return
+                    val partial = AssistantState.transcript
                     cancelRecognition()
+                    // Bị ngắt giữa chừng nhưng đã nghe được một phần: vẫn xử lý phần đó.
+                    if (partial.isNotBlank() && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                        acceptWords(partial); return
+                    }
                     AssistantState.message = when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "noSpeech"
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network"
@@ -356,16 +394,88 @@ class AssistantService : Service() {
         }
     }
 
+
+    private fun stopWake() {
+        val old = wakeRecognizer ?: return
+        wakeRecognizer = null
+        try { old.cancel() } catch (_: Exception) { }
+        try { old.destroy() } catch (_: Exception) { }
+        if (AssistantState.wake == "waiting") { AssistantState.wake = "off" }
+    }
+
+    private fun maybeStartWake() {
+        if (!config.wakeAuto || !AssistantState.running) { stopWake(); AssistantState.wake = "off"; return }
+        if (AssistantState.wake == "unavailable") return
+        val busy = AssistantState.speaking || AssistantState.listening || recognizer != null ||
+            AssistantState.message == "processing" || AssistantState.message == "thinking"
+        val screenOn = getSystemService(PowerManager::class.java).isInteractive &&
+            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        if (busy || !screenOn) { stopWake(); return }
+        if (wakeRecognizer != null || SystemClock.elapsedRealtime() < wakeNotBefore) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            // Không có nhận dạng trên máy: KHÔNG chuyển sang gửi âm thanh lên mạng liên tục.
+            AssistantState.wake = "unavailable"; render(); return
+        }
+        val engine = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+        wakeRecognizer = engine
+        fun mine() = wakeRecognizer === engine && !destroyed
+        fun heard(text: String, final: Boolean): Boolean {
+            val after = config.findWake(text) ?: return false
+            stopWake()
+            wakeFailures = 0
+            if (final && after.isNotBlank()) acceptWords(after)
+            else { AssistantState.message = "wakeHeard"; say(v("Dạ, mình nghe đây.", "Yes, I'm listening."), afterSpeech = { listen() }) }
+            return true
+        }
+        engine.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) { if (mine()) { AssistantState.wake = "waiting"; render() } }
+            override fun onBeginningOfSpeech() { }
+            override fun onRmsChanged(rmsdB: Float) { }
+            override fun onBufferReceived(buffer: ByteArray?) { /* Không lưu âm thanh. */ }
+            override fun onEndOfSpeech() { }
+            override fun onEvent(eventType: Int, params: Bundle?) { }
+            override fun onPartialResults(partialResults: Bundle?) {
+                // Chỉ phản ứng sớm khi câu gọi đứng một mình; nếu có câu hỏi phía sau thì đợi kết quả cuối.
+                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
+                if (mine() && config.findWake(text)?.isEmpty() == true) { /* chờ thêm, có thể còn câu hỏi */ }
+            }
+            override fun onResults(results: Bundle?) {
+                if (!mine()) return
+                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (!heard(text, true)) { stopWake(); wakeFailures = 0; wakeNotBefore = SystemClock.elapsedRealtime() + 300 }
+            }
+            override fun onError(error: Int) {
+                if (!mine()) return
+                stopWake()
+                when (error) {
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, 12, 13 -> { AssistantState.wake = "unavailable"; render() }
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> { wakeFailures = 0; wakeNotBefore = SystemClock.elapsedRealtime() + 300 }
+                    else -> { wakeFailures++; wakeNotBefore = SystemClock.elapsedRealtime() + minOf(10000L, 1000L * wakeFailures) }
+                }
+            }
+        })
+        engine.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, config.language)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        })
+    }
+
     private fun acceptWords(words: String) {
         if (words.isBlank()) { AssistantState.message = "noSpeech"; render(); return }
         AssistantState.transcript = words
         AssistantState.addMessage("user", words)
-                    when (config.classify(words)) {
+                    val (kind, rest) = config.interpret(words)
+                    when (kind) {
                         "standby" -> { say(v("Tạm biệt. Mình sẽ chờ bạn bấm gọi lại.", "Goodbye. Tap Listen when you need me again."), true); return }
                         "stopListening" -> { AssistantState.message = "stopped"; say(v("Đã dừng nghe.", "Listening stopped.")) }
                         "stopSpeaking" -> { stopSpeaking(); AssistantState.message = "ready"; AssistantState.reply = v("Đã dừng đọc.", "Speech stopped."); AssistantState.addMessage("assistant", AssistantState.reply) }
                         "stopSearching" -> { AssistantState.message = "noTask"; say(v("Hiện không có tác vụ tìm kiếm đang chạy.", "No search task is running.")) }
-                        "wake" -> { AssistantState.message = "wake"; say(v("Mình đây. Bạn bấm Nghe để nói yêu cầu nhé.", "I'm here. Tap Listen to tell me what you need.")) }
+                        // Chỉ gọi tên: đáp ngắn rồi tự mở micro nghe yêu cầu.
+                        "wake" -> { AssistantState.message = "wake"; say(v("Dạ, mình nghe đây.", "Yes, I'm listening."), afterSpeech = { listen() }) }
                         "clarify" -> { AssistantState.message = "clarify"; say(v("Bạn muốn dừng tác vụ nào?", "Which task would you like to stop?")) }
                         else -> {
                             // Gửi câu hỏi cho Gemini (qua Dart). Câu trả lời được đọc khi về tới.
@@ -373,7 +483,7 @@ class AssistantService : Service() {
                             render()
                             val ticket = AiBridge.cancel()
                             val vietnamese = config.language.startsWith("vi")
-                            AiBridge.ask(words, !vietnamese, config.name) { reply, error ->
+                            AiBridge.ask(rest.ifBlank { words }, !vietnamese, config.name) { reply, error ->
                                 if (destroyed || !AssistantState.running || ticket != AiBridge.ticket) return@ask
                                 AssistantState.message = "result"
                                 if (reply != null) say(reply.text, extra = reply.extra)
@@ -385,8 +495,9 @@ class AssistantService : Service() {
         render()
     }
 
-    private fun say(text: String, endConversation: Boolean = false, extra: Map<String, Any> = emptyMap()) {
+    private fun say(text: String, endConversation: Boolean = false, extra: Map<String, Any> = emptyMap(), afterSpeech: (() -> Unit)? = null) {
         if (destroyed || !AssistantState.running) return
+        stopWake()
         stopSpeaking()
         cancelRecognition()
         if (AssistantState.message == "processing" || AssistantState.message == "listening") AssistantState.message = "ready"
@@ -405,6 +516,7 @@ class AssistantService : Service() {
                 panel?.visibility = View.GONE
             }
             render()
+            if (afterSpeech != null && !destroyed && AssistantState.running) handler.postDelayed({ afterSpeech() }, 250)
         }
         render()
     }
@@ -427,6 +539,9 @@ class AssistantService : Service() {
     @Suppress("DEPRECATION")
     override fun onDestroy() {
         destroyed = true
+        handler.removeCallbacks(wakeSupervisor)
+        stopWake()
+        AssistantState.wake = "off"
         AiBridge.reset()
         AssistantState.clearMessages()
         standbyAfterSpeech = false
