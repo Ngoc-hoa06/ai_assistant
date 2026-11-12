@@ -7,7 +7,8 @@ final List<FunctionDeclaration> assistantFunctions = [
   FunctionDeclaration(
     'get_current_time',
     'Lấy ngày giờ hiện tại của điện thoại. Luôn gọi trước khi tính "hôm nay", "ngày mai", "thứ 6 tới", "lúc nữa"...',
-    parameters: {},
+    // Gemini cần ít nhất 1 tham số cho kiểu object.
+    parameters: {'reason': Schema.string(description: 'Lý do ngắn, có thể để chuỗi rỗng')},
   ),
   FunctionDeclaration(
     'set_alarm',
@@ -101,7 +102,8 @@ final List<FunctionDeclaration> assistantFunctions = [
   FunctionDeclaration(
     'list_notes',
     'Đọc các ghi chú đã lưu gần nhất.',
-    parameters: {},
+    // Gemini cần ít nhất 1 tham số cho kiểu object.
+    parameters: {'reason': Schema.string(description: 'Lý do ngắn, có thể để chuỗi rỗng')},
   ),
 ];
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_ai/firebase_ai.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../platform/assistant_channel.dart';
@@ -30,6 +31,9 @@ class AiService {
   static const bool googleSearchAvailable = false;
   bool _searchEnabled = googleSearchAvailable;
   static const int _maxToolRounds = 4;
+  /// Đang có yêu cầu chưa xong (ChatSession chỉ xử lý từng câu một).
+  int _inflight = 0;
+  void _log(String m) { if (kDebugMode) debugPrint('KiKiAI(dart): $m'); }
 
   /// Gắn bộ xử lý cuộc gọi từ Android. Gọi một lần trong main().
   void attach() {
@@ -134,16 +138,27 @@ class AiService {
       _chat = _model(english: english, name: name).startChat(history: previous);
       _chatKey = key;
     }
+    if (_inflight > 0) {
+      // Câu trước chưa xong (người dùng đã ngắt lời): tách phiên mới để không phải chờ.
+      _log('previous request still running -> new session');
+      _chat = _model(english: english, name: name).startChat(history: <Content>[..._chat!.history]);
+    }
     final history = _chat!.history.toList();
     if (history.length > _maxHistory) {
       _chat = _model(english: english, name: name)
           .startChat(history: <Content>[...history.sublist(history.length - _maxHistory ~/ 2)]);
     }
+    _inflight++;
+    final chat = _chat!;
+    final watch = Stopwatch()..start();
+    _log('send: ${text.length} chars');
     try {
       GenerateContentResponse response;
       try {
-        response = await _chat!.sendMessage(Content.text(text)).timeout(_timeout);
+        response = await chat.sendMessage(Content.text(text)).timeout(_timeout);
+        _log('first reply after ${watch.elapsedMilliseconds} ms, calls=${response.functionCalls.length}');
       } catch (e) {
+        _log('first call failed after ${watch.elapsedMilliseconds} ms: $e');
         final lower = e.toString().toLowerCase();
         final searchRefused = _searchEnabled &&
             (e is QuotaExceeded || lower.contains('quota') || lower.contains('search') ||
@@ -161,9 +176,13 @@ class AiService {
       for (var round = 0; round < _maxToolRounds && response.functionCalls.isNotEmpty; round++) {
         final parts = <Part>[];
         for (final call in response.functionCalls) {
-          parts.add(FunctionResponse(call.name, await _runAction(call.name, call.args)));
+          final result = await _runAction(call.name, call.args).timeout(const Duration(seconds: 10),
+              onTimeout: () => {'ok': false, 'message': 'Hết thời gian thực hiện'});
+          _log('action ${call.name} -> ${result['ok']} (${watch.elapsedMilliseconds} ms)');
+          parts.add(FunctionResponse(call.name, result));
         }
-        response = await _chat!.sendMessage(Content('function', parts)).timeout(_timeout);
+        response = await chat.sendMessage(Content('function', parts)).timeout(_timeout);
+        _log('reply after tools ${watch.elapsedMilliseconds} ms, calls=${response.functionCalls.length}');
       }
       final out = _clean(response.text ?? '');
       if (out.isEmpty) {
@@ -186,9 +205,13 @@ class AiService {
         'sources': sources,
         'searchHtml': grounding?.searchEntryPoint?.renderedContent ?? '',
       };
-    } on PlatformException {
+    } on PlatformException catch (e) {
+      _log('error ${e.code} after ${watch.elapsedMilliseconds} ms: ${e.message}');
       rethrow;
     } on TimeoutException {
+      _log('timeout after ${watch.elapsedMilliseconds} ms');
+      // Phiên có thể đang kẹt: bỏ để lần sau tạo phiên mới.
+      if (identical(_chat, chat)) reset();
       throw PlatformException(code: 'timeout', message: 'AI request timed out');
     } on QuotaExceeded catch (e) {
       throw PlatformException(code: 'quota', message: e.toString());
@@ -197,6 +220,7 @@ class AiService {
     } on UnsupportedUserLocation catch (e) {
       throw PlatformException(code: 'location', message: e.toString());
     } catch (e) {
+      _log('failed after ${watch.elapsedMilliseconds} ms: $e');
       final detail = e.toString();
       final lower = detail.toLowerCase();
       final code = lower.contains('app check') || lower.contains('appcheck') ||
@@ -209,6 +233,8 @@ class AiService {
                   ? 'network'
                   : 'error';
       throw PlatformException(code: code, message: detail);
+    } finally {
+      _inflight--;
     }
   }
 
