@@ -153,4 +153,42 @@ class LocalCommandsTest {
         assertNull(Calculator.tryEvaluate("nhan 0912345678"))
         assertNull(Calculator.tryEvaluate("goi 113"))
     }
+
+    @Test fun routines() {
+        calls.clear(); assertNotNull(say("chế độ ngủ, báo thức 6 giờ 30"))
+        val names = calls.map { it.first }
+        assertTrue("Thiếu bước chế độ ngủ: $names", names.containsAll(listOf("media", "volume", "dnd", "set_alarm")))
+        assertEquals(6, calls.last().second["hour"]); assertEquals(30, calls.last().second["minute"])
+        assertEquals("low", calls.first { it.first == "volume" }.second["direction"])
+
+        assertAction("tập trung 25 phút", "set_timer", "seconds" to 1500)
+        assertTrue(calls.any { it.first == "dnd" && it.second["on"] == true })
+        assertAction("bật chế độ làm việc", "dnd", "on" to true)
+        assertAction("kết thúc làm việc", "dnd", "on" to false)
+        assertAction("chào buổi sáng", "dnd", "on" to false)
+        assertAction("good night", "dnd", "on" to true)
+        // Không nhầm với câu hỏi kiến thức.
+        assertAi("tại sao ngủ đủ giấc lại quan trọng")
+    }
+
+    @Test fun repeatingReminders() {
+        assertEquals("daily", LocalCommands.repeatKind("nhac toi uong thuoc luc 7 gio sang moi ngay"))
+        assertEquals("daily", LocalCommands.repeatKind("hang ngay 9 gio toi nhac toi tap the duc"))
+        assertEquals("weekdays", LocalCommands.repeatKind("nhac toi cham cong 8 gio cac ngay trong tuan"))
+        assertEquals("weekdays", LocalCommands.repeatKind("tu thu hai den thu sau nhac toi di lam"))
+        assertEquals("weekly", LocalCommands.repeatKind("moi thu hai nhac toi hop luc 9 gio"))
+        assertEquals("weekly", LocalCommands.repeatKind("remind me weekly to water plants"))
+        assertEquals("", LocalCommands.repeatKind("nhac toi goi me luc 8 gio toi"))
+        assertEquals("uống thuốc lúc 7 giờ sáng", LocalCommands.stripRepeat("uống thuốc lúc 7 giờ sáng mỗi ngày"))
+        assertEquals("họp", LocalCommands.stripRepeat("mỗi thứ hai họp"))
+        assertEquals("đi làm", LocalCommands.stripRepeat("từ thứ hai đến thứ sáu đi làm"))
+        // Ngày làm việc: luôn rơi vào thứ 2–6 và ở tương lai.
+        val at = LocalCommands.alignRepeat(System.currentTimeMillis(), "weekdays", LocalTime.of(8, 0))
+        val t = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
+        assertTrue(t.dayOfWeek.value in 1..5); assertTrue(at > System.currentTimeMillis()); assertEquals(8, t.hour)
+        // Lần kế tiếp của lời nhắc lặp.
+        val fri = java.time.LocalDate.of(2026, 11, 13).atTime(8, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val next = java.time.Instant.ofEpochMilli(PersonalStore.nextAt(fri, "weekdays")).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        assertEquals(java.time.LocalDate.of(2026, 11, 16), next)
+    }
 }

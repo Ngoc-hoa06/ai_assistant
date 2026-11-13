@@ -148,6 +148,34 @@ object LocalCommands {
         .replace(Regex("(?i)^((hãy|giúp|giùm|hộ|cho|tôi|mình|em|anh|chị|là|rằng|để|phải|việc|về|nhé|nha|với|:|,|-)\\s+)+"), "")
         .replace(Regex("(?i)\\s+(nhé|nha|nhé bạn|giúp tôi|giùm tôi|với)$"), "").trim().trimEnd('.', '!', '?', ',')
 
+    /** Kiểu lặp lại của lời nhắc: "daily", "weekdays", "weekly" hoặc "" (một lần). */
+    internal fun repeatKind(p: String): String = when {
+        has(p, "ngay lam viec", "cac ngay trong tuan", "thu hai den thu sau", "thu 2 den thu 6", "weekdays", "every weekday") -> "weekdays"
+        has(p, "hang tuan", "moi tuan", "every week", "weekly") ||
+            Regex("moi (thu (hai|ba|tu|nam|sau|bay|[2-7])|chu nhat)|every (monday|tuesday|wednesday|thursday|friday|saturday|sunday)").containsMatchIn(p) -> "weekly"
+        has(p, "moi ngay", "hang ngay", "moi sang", "moi trua", "moi chieu", "moi toi", "moi dem", "every day", "everyday", "daily",
+            "every morning", "every evening", "every night") -> "daily"
+        else -> ""
+    }
+    /** Bỏ cụm chỉ sự lặp lại khỏi nội dung lời nhắc (giữ chữ có dấu). */
+    internal fun stripRepeat(s: String): String = s
+        .replace(Regex("(?i)(vào\\s+)?(các ngày trong tuần|ngày làm việc|(từ\\s+)?thứ\\s*(hai|2)\\s+đến\\s+thứ\\s*(sáu|6))"), " ")
+        .replace(Regex("(?i)(vào\\s+)?mỗi\\s+(thứ\\s*(hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật)"), " ")
+        .replace(Regex("(?i)(vào\\s+)?(mỗi|hàng|hằng)\\s+(ngày|tuần|sáng|trưa|chiều|tối|đêm)"), " ")
+        .replace(Regex("(?i)\\b(every\\s+(day|week|weekday|morning|evening|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|everyday|daily|weekly|on weekdays|weekdays)\\b"), " ")
+        .replace(Regex("\\s+"), " ").trim()
+    /** Đưa thời điểm nhắc lặp lại về lần gần nhất trong tương lai, đúng kiểu lặp. */
+    internal fun alignRepeat(at: Long, repeat: String, time: LocalTime?): Long {
+        val zone = java.time.ZoneId.systemDefault()
+        var t = java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDateTime()
+        // Hằng ngày / ngày làm việc: tính từ hôm nay theo giờ đã nói (bỏ qua "thứ hai" trong "thứ hai đến thứ sáu").
+        if (time != null && (repeat == "daily" || repeat == "weekdays")) t = LocalDate.now().atTime(time)
+        val now = LocalDateTime.now()
+        while (!t.isAfter(now)) t = if (repeat == "weekly") t.plusWeeks(1) else t.plusDays(1)
+        if (repeat == "weekdays") while (t.dayOfWeek.value >= 6) t = t.plusDays(1)
+        return t.atZone(zone).toInstant().toEpochMilli()
+    }
+
     /** Thời điểm nhắc từ câu nói: "sau 10 phút", "8 giờ tối", "mai 7 giờ"... */
     internal fun reminderTime(p: String): Long? {
         val zone = java.time.ZoneId.systemDefault()
@@ -170,6 +198,7 @@ object LocalCommands {
     private var pending: String? = null
     private var pendingData: String = ""
     private var pendingAt = 0L
+    private var pendingRepeat = ""
     private fun ask(intent: String, question: String, data: String = ""): String {
         pending = intent; pendingData = data; pendingAt = SystemClock.elapsedRealtime(); return question
     }
@@ -192,8 +221,9 @@ object LocalCommands {
                 "call" -> phone(p)?.let { return say(act("dial_phone", mapOf("phone_number" to it))) }
                 "sms_number" -> phone(p)?.let { return say(act("compose_sms", mapOf("phone_number" to it, "message" to pendingData))) }
                 "note" -> if (text.length >= 2) return noteSave(context, text, vietnamese)
-                "reminder_time" -> reminderTime(p)?.let { return saveReminder(context, pendingData, it, vietnamese) }
-                "reminder_text" -> if (text.length >= 2) return saveReminder(context, cleanLead(text), pendingData.toLong(), vietnamese)
+                "reminder_time" -> reminderTime(p)?.let { val r = pendingRepeat.ifEmpty { repeatKind(p) }
+                    return saveReminder(context, pendingData, if (r.isEmpty()) it else alignRepeat(it, r, parseTime(p)), vietnamese, r) }
+                "reminder_text" -> if (text.length >= 2) return saveReminder(context, cleanLead(stripRepeat(text)), pendingData.toLong(), vietnamese, pendingRepeat)
                 "todo" -> if (text.length >= 2) return todoAdd(context, cleanLead(text), vietnamese)
                 "call_pick", "sms_pick" -> {
                     // Chọn theo số thứ tự ("số 2", "người thứ hai") hoặc theo tên.
@@ -211,6 +241,9 @@ object LocalCommands {
         }
 
         val aiLike = AI_MARKERS.any { has(p, it) }
+
+        // 0b) Chế độ một câu lệnh (ngủ / làm việc / buổi sáng)
+        if (!aiLike) routine(context, p, vietnamese, ::act)?.let { return it }
 
         // 1) Giờ / ngày
         if (has(p, "may gio roi", "bay gio la may gio", "bay gio may gio", "gio la may gio", "what time is it", "whats the time")) {
@@ -265,11 +298,13 @@ object LocalCommands {
         }
         find(p, "nhac toi", "nhac minh", "nhac em", "nhac anh", "nhac chi", "nhac nho", "nho nhac", "dat loi nhac", "tao loi nhac", "remind me", "set a reminder")?.let { r ->
             if (aiLike) return@let
-            val at = reminderTime(p)
-            val content = cleanLead(stripTime(text.substring(minOf(text.length, r.last + 1))))
+            val repeat = repeatKind(p)
+            val at = reminderTime(p)?.let { if (repeat.isEmpty()) it else alignRepeat(it, repeat, parseTime(p)) }
+            val content = cleanLead(stripTime(stripRepeat(text.substring(minOf(text.length, r.last + 1)))))
+            pendingRepeat = repeat
             if (at == null) return ask("reminder_time", t("Bạn muốn mình nhắc lúc nào? Ví dụ: 8 giờ tối, hoặc sau 15 phút.", "When should I remind you? E.g. 8 pm, or in 15 minutes."), content.ifEmpty { "Lời nhắc" })
             if (content.length < 2) return ask("reminder_text", t("Nhắc bạn việc gì?", "What should I remind you about?"), at.toString())
-            return saveReminder(context, content, at, vietnamese)
+            return saveReminder(context, content, at, vietnamese, repeat)
         }
 
         // 1g) Việc cần làm
@@ -445,10 +480,65 @@ object LocalCommands {
         return null // -> AI
     }
 
-    private fun saveReminder(context: Context, content: String, at: Long, vietnamese: Boolean): String {
+    /** Một câu lệnh làm nhiều việc. Trả về null nếu không phải câu chế độ. */
+    private fun routine(context: Context, p: String, vietnamese: Boolean, act: (String, Map<String, Any?>) -> Map<String, Any>): String? {
+        fun t(vi: String, en: String) = if (vietnamese) vi else en
+        // Câu đặt lời nhắc / ghi chú có chứa "chào buổi sáng"... thì không phải câu chế độ.
+        if (has(p, "nhac toi", "nhac minh", "nhac nho", "remind me", "ghi chu", "them viec", "nhan tin", "soan tin")) return null
+        val sleep = has(p, "che do ngu", "di ngu day", "toi di ngu", "minh di ngu", "em di ngu", "chuc ngu ngon", "sleep mode", "good night", "goodnight", "bedtime", "going to bed")
+        val endWork = has(p, "ket thuc lam viec", "tat che do lam viec", "tat che do tap trung", "het gio lam", "nghi lam thoi", "end work", "stop focus", "focus off")
+        val focusMin = Regex("tap trung(?: trong)? $N\\s*(phut|tieng|gio)|focus (?:for )?$N\\s*(minutes?|mins?|hours?)").find(p)?.let { parseSeconds(it.value) }
+        val work = !endWork && (has(p, "che do lam viec", "bat dau lam viec", "vao lam viec", "che do tap trung", "work mode", "focus mode", "start work") || focusMin != null)
+        val morning = has(p, "chao buoi sang", "toi thuc day roi", "minh thuc day roi", "che do buoi sang", "good morning", "morning mode")
+        if (!sleep && !work && !endWork && !morning) return null
+
+        val done = mutableListOf<String>()
+        var tip = ""
+        fun step(name: String, args: Map<String, Any?>, vi: String, en: String): Boolean {
+            val ok = try { act(name, args)["ok"] == true } catch (_: Exception) { false }
+            if (ok) done += t(vi, en)
+            return ok
+        }
+        fun dnd(on: Boolean) {
+            if (!step("dnd", mapOf("on" to on), if (on) "bật Không làm phiền" else "tắt Không làm phiền", if (on) "turned on Do Not Disturb" else "turned off Do Not Disturb") && on)
+                tip = t(" Muốn mình tự bật Không làm phiền, hãy cấp quyền trong tab Điều khiển.", " To let me turn on Do Not Disturb, allow it in Controls.")
+        }
+        fun day(offset: Long) = try { briefing(context, if (offset == 0L) LocalDate.now() to "hôm nay" else LocalDate.now().plusDays(offset) to "ngày mai", vietnamese) } catch (_: Exception) { null }
+        fun list() = if (done.isEmpty()) "" else t("Mình đã ", "I ") + done.joinToString(", ") + "."
+
+        return when {
+            sleep -> {
+                step("media", mapOf("action" to "pause"), "tạm dừng nhạc", "paused the music")
+                step("volume", mapOf("direction" to "low"), "giảm âm lượng nhỏ", "lowered the volume")
+                dnd(true)
+                parseTime(p)?.let { tm -> step("set_alarm", mapOf("hour" to tm.hour, "minute" to tm.minute, "label" to ""), "đặt báo thức ${tm.hour} giờ ${"%02d".format(tm.minute)}", "set an alarm for %d:%02d".format(tm.hour, tm.minute)) }
+                listOfNotNull(t("Chúc bạn ngủ ngon!", "Good night!"), list(), day(1)).filter { it.isNotBlank() }.joinToString(" ") + tip
+            }
+            endWork -> {
+                dnd(false)
+                listOf(t("Bạn làm việc vất vả rồi, nghỉ ngơi chút nhé.", "Great work, time to rest."), list()).filter { it.isNotBlank() }.joinToString(" ")
+            }
+            work -> {
+                step("media", mapOf("action" to "pause"), "tạm dừng nhạc", "paused the music")
+                dnd(true)
+                focusMin?.let { s -> step("set_timer", mapOf("seconds" to s, "label" to t("Tập trung", "Focus")), "hẹn giờ tập trung ${s / 60} phút", "started a ${s / 60}-minute focus timer") }
+                listOfNotNull(t("Bắt đầu làm việc thôi!", "Let's get to work!"), list(), day(0)).filter { it.isNotBlank() }.joinToString(" ") + tip
+            }
+            else -> {
+                dnd(false)
+                val n = LocalDateTime.now()
+                listOfNotNull(t("Chào buổi sáng! Bây giờ là ${n.hour} giờ ${n.minute} phút.", "Good morning! It's %d:%02d.".format(n.hour, n.minute)), list(), day(0))
+                    .filter { it.isNotBlank() }.joinToString(" ")
+            }
+        }
+    }
+
+    private fun saveReminder(context: Context, content: String, at: Long, vietnamese: Boolean, repeat: String = ""): String {
         PersonalStore.ensureChannel(context)
-        PersonalStore.addReminder(context, content.replaceFirstChar { it.uppercase() }, at)
-        return if (vietnamese) "Được rồi, mình sẽ nhắc bạn \"$content\" lúc ${PersonalStore.fmt(at)}." else "Okay, I'll remind you to \"$content\" at ${PersonalStore.fmt(at)}."
+        PersonalStore.addReminder(context, content.replaceFirstChar { it.uppercase() }, at, repeat)
+        pendingRepeat = ""
+        val again = PersonalStore.repeatLabel(repeat).let { if (it.isEmpty()) "" else if (vietnamese) ", lặp lại $it" else ", repeating ($repeat)" }
+        return if (vietnamese) "Được rồi, mình sẽ nhắc bạn \"$content\" lúc ${PersonalStore.fmt(at)}$again." else "Okay, I'll remind you to \"$content\" at ${PersonalStore.fmt(at)}$again."
     }
 
     private fun todoAdd(context: Context, content: String, vietnamese: Boolean): String {

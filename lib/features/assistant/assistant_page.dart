@@ -405,8 +405,8 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
     return RefreshIndicator(onRefresh: _loadPersonal, child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 620), child: ListView(padding: const EdgeInsets.all(16), children: [
       Text(tr('Việc của tôi', 'My tasks'), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
       const SizedBox(height: 4),
-      Text(tr('Lưu trên máy, không cần AI. Bạn cũng có thể nói: “Nhắc tôi 8 giờ tối uống thuốc”, “Thêm việc mua sữa”, “Tôi còn việc gì”, “Xong việc 1”, “Hôm nay tôi có gì”.',
-        'Stored on this device, no AI needed. You can also say: “Remind me at 8 pm to take medicine”, “Add task buy milk”, “What are my tasks”, “Done task 1”, “What’s my day”.'),
+      Text(tr('Lưu trên máy, không cần AI. Bạn cũng có thể nói: “Nhắc tôi 8 giờ tối uống thuốc”, “Thêm việc mua sữa”, “Tôi còn việc gì”, “Xong việc 1”, “Hôm nay tôi có gì”, “Mỗi ngày 7 giờ sáng nhắc tôi uống nước”, “Chế độ ngủ, báo thức 6 giờ”. Từ app khác, bấm Chia sẻ → “Lưu vào trợ lý”.',
+        'Stored on this device, no AI needed. You can also say: “Remind me at 8 pm to take medicine”, “Add task buy milk”, “What are my tasks”, “Done task 1”, “What’s my day”, “Remind me every day at 7 am to drink water”, “Good night, alarm at 6”. From other apps, tap Share → “Lưu vào trợ lý”.'),
         style: const TextStyle(color: Colors.black54, fontSize: 13)),
       const SizedBox(height: 12),
       _section(tr('Việc cần làm (${open.length})', 'To do (${open.length})'), Icons.check_circle_outline, [
@@ -517,6 +517,7 @@ class _AssistantPageState extends State<AssistantPage> with WidgetsBindingObserv
           _permission(tr('Micro và thông báo', 'Microphone and notifications'), 'microphone', 'permissions'),
           _permission(tr('Lịch (đọc & thêm lịch trình)', 'Calendar (read & add schedules)'), 'calendar', 'calendarPermission'),
           _permission(tr('Danh bạ (gọi, nhắn theo tên)', 'Contacts (call/text by name)'), 'contacts', 'contactsPermission'),
+          _permission(tr('Không làm phiền (chế độ ngủ, làm việc)', 'Do Not Disturb (sleep & work modes)'), 'dnd', 'dndPermission'),
           Text(tr('Thông báo: ', 'Notifications: ') + (_state['notifications'] == true ? tr('Đã cho phép', 'Allowed') : tr('Chưa cho phép', 'Not allowed'))),
           TextButton(onPressed: _busy || _running ? null : () => _action('appSettings'), child: Text(tr('Mở cài đặt ứng dụng', 'Open app settings'))),
         ]),

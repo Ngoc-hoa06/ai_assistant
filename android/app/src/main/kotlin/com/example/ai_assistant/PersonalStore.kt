@@ -47,9 +47,10 @@ object PersonalStore {
 
     // ---------- Lời nhắc ----------
     fun reminders(c: Context): List<JSONObject> = list(read(c, "reminders")).sortedBy { it.getLong("at") }
-    fun addReminder(c: Context, text: String, at: Long): JSONObject {
+    /** repeat: "" (một lần), "daily", "weekdays" (thứ 2–6), "weekly". */
+    fun addReminder(c: Context, text: String, at: Long, repeat: String = ""): JSONObject {
         val a = read(c, "reminders")
-        val o = JSONObject().put("id", nextId(c)).put("text", text.take(300)).put("at", at)
+        val o = JSONObject().put("id", nextId(c)).put("text", text.take(300)).put("at", at).put("repeat", repeat)
         a.put(o); write(c, "reminders", a); schedule(c, o); return o
     }
     fun deleteReminder(c: Context, id: Long): Boolean {
@@ -59,9 +60,42 @@ object PersonalStore {
     }
     fun pruneFired(c: Context) {
         val now = System.currentTimeMillis()
-        val out = JSONArray(); list(read(c, "reminders")).filter { it.getLong("at") > now - 24 * 3600_000L }.forEach { out.put(it) }
+        val out = JSONArray()
+        for (o in list(read(c, "reminders"))) {
+            val repeat = o.optString("repeat")
+            // Lời nhắc lặp lại bị lỡ (máy tắt) thì dời tới lần kế tiếp thay vì xóa.
+            if (repeat.isNotEmpty()) { var at = o.getLong("at"); while (at <= now) at = nextAt(at, repeat); out.put(o.put("at", at)) }
+            else if (o.getLong("at") > now - 24 * 3600_000L) out.put(o)
+        }
         write(c, "reminders", out)
     }
+
+    /** Lần nhắc kế tiếp của lời nhắc lặp lại. */
+    fun nextAt(at: Long, repeat: String): Long {
+        val zone = ZoneId.systemDefault()
+        var t = LocalDateTime.ofInstant(Instant.ofEpochMilli(at), zone)
+        t = when (repeat) {
+            "weekly" -> t.plusWeeks(1)
+            "weekdays" -> { var n = t.plusDays(1); while (n.dayOfWeek.value >= 6) n = n.plusDays(1); n }
+            else -> t.plusDays(1)
+        }
+        return t.atZone(zone).toInstant().toEpochMilli()
+    }
+    /** Gọi khi lời nhắc vừa nổ: lặp lại thì hẹn lần sau. */
+    fun fired(c: Context, id: Long) {
+        val a = read(c, "reminders"); val out = JSONArray()
+        for (o in list(a)) {
+            val repeat = o.optString("repeat")
+            if (o.getLong("id") == id && repeat.isNotEmpty()) {
+                var at = o.getLong("at"); val now = System.currentTimeMillis()
+                do { at = nextAt(at, repeat) } while (at <= now)
+                o.put("at", at); schedule(c, o)
+            }
+            out.put(o)
+        }
+        write(c, "reminders", out)
+    }
+    fun repeatLabel(repeat: String): String = when (repeat) { "daily" -> "mỗi ngày"; "weekdays" -> "thứ 2–6"; "weekly" -> "mỗi tuần"; else -> "" }
 
     private fun pending(c: Context, id: Long, text: String = ""): PendingIntent = PendingIntent.getBroadcast(
         c, id.toInt(), Intent(c, ReminderReceiver::class.java).putExtra("id", id).putExtra("text", text),
@@ -96,7 +130,9 @@ object PersonalStore {
     fun snapshot(c: Context, notes: List<String>): Map<String, Any> = mapOf(
         "todos" to todos(c).map { mapOf("id" to it.getLong("id"), "text" to it.getString("text"), "done" to it.getBoolean("done")) },
         "reminders" to reminders(c).filter { it.getLong("at") > System.currentTimeMillis() - 3600_000L }
-            .map { mapOf("id" to it.getLong("id"), "text" to it.getString("text"), "at" to it.getLong("at"), "when" to fmt(it.getLong("at"))) },
+            .map { val r = repeatLabel(it.optString("repeat"))
+                mapOf("id" to it.getLong("id"), "text" to it.getString("text"), "at" to it.getLong("at"),
+                    "when" to fmt(it.getLong("at")) + if (r.isEmpty()) "" else " · lặp $r") },
         "notes" to notes,
     )
 }
@@ -109,6 +145,7 @@ class ReminderReceiver : BroadcastReceiver() {
         }
         val text = intent.getStringExtra("text").orEmpty().ifBlank { "Bạn có một lời nhắc" }
         val id = intent.getLongExtra("id", 0)
+        try { PersonalStore.fired(context, id) } catch (_: Exception) { }
         PersonalStore.ensureChannel(context)
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)

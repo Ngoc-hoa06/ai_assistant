@@ -78,6 +78,10 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(null)
                         }
                         "calendarPermission" -> requestCalendar(result)
+                        "dndPermission" -> {
+                            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                            result.success(null)
+                        }
                         "contactsPermission" -> {
                             if (permissionResult != null) result.error("BUSY", "Permission dialog open", null)
                             else { permissionResult = result; requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 806) }
@@ -175,6 +179,7 @@ class MainActivity : FlutterFragmentActivity() {
         "microphone" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
         "notifications" to (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED),
         "contacts" to (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED),
+        "dnd" to getSystemService(android.app.NotificationManager::class.java).isNotificationPolicyAccessGranted,
         "calendar" to (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
             checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED)
     )

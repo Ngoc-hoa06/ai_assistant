@@ -46,6 +46,7 @@ object ActionHandler {
             "delete_note" -> deleteNote(context, int(args["index"]))
             "open_settings" -> openSettings(context, str(args["section"]))
             "flashlight" -> flashlight(context, args["on"] != false)
+            "dnd" -> dnd(context, args["on"] != false)
             "volume" -> volume(context, str(args["direction"]))
             "list_calendar_events" -> listEvents(context, str(args["start"]), str(args["end"]))
             "propose_schedule" -> proposeSchedule(args["events"])
@@ -192,11 +193,25 @@ object ActionHandler {
             "down" -> android.media.AudioManager.ADJUST_LOWER to "Đã giảm âm lượng."
             "mute" -> android.media.AudioManager.ADJUST_MUTE to "Đã tắt tiếng nhạc và video."
             "unmute" -> android.media.AudioManager.ADJUST_UNMUTE to "Đã bật lại tiếng."
+            "low" -> {
+                // Đặt âm lượng nhạc khoảng 20% (chế độ ngủ).
+                val max = am.getStreamMaxVolume(stream)
+                am.setStreamVolume(stream, maxOf(1, max / 5).coerceAtMost(am.getStreamVolume(stream).coerceAtLeast(1)), 0)
+                return ok("Đã giảm âm lượng nhỏ.")
+            }
             else -> return fail("Không rõ tăng hay giảm âm lượng")
         }
         am.adjustStreamVolume(stream, adj, android.media.AudioManager.FLAG_SHOW_UI)
         if (direction == "up" || direction == "down") am.adjustStreamVolume(stream, adj, 0)
         return ok(msg)
+    }
+
+    /** Bật/tắt Không làm phiền (cần người dùng cấp quyền truy cập Không làm phiền). */
+    private fun dnd(context: Context, on: Boolean): Map<String, Any> {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java)
+        if (!nm.isNotificationPolicyAccessGranted) return fail("Chưa có quyền bật Không làm phiền. Cấp trong tab Điều khiển.")
+        nm.setInterruptionFilter(if (on) android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY else android.app.NotificationManager.INTERRUPTION_FILTER_ALL)
+        return ok(if (on) "Đã bật Không làm phiền." else "Đã tắt Không làm phiền.")
     }
 
     private fun granted(context: Context, permission: String) =
